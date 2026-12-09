@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="theme-color" content="#15231e">
+  <title>The Long Night Home</title>
+  <link rel="stylesheet" href="src/browser/game.css">
+</head>
+<body>
+  <canvas id="game" aria-label="The Long Night Home 游戏画面"></canvas>
+  <footer class="help">
+    <span class="key-guide">WASD 移动 · 左键/空格攻击，按住连射 · Q/E 法术 · F 互动 · B 营地 · Esc 暂停</span>
+    <nav aria-label="游戏资源">
+      <a href="art/index.html" target="_blank" rel="noopener">像素图鉴</a>
+      <button type="button" id="open-feedback">试玩留言</button>
+    </nav>
+  </footer>
+  <dialog id="feedback" aria-labelledby="feedback-title">
+    <header>
+      <h1 id="feedback-title">试玩留言</h1>
+      <button type="button" id="close-feedback">关闭</button>
+    </header>
+    <form id="feedback-form">
+      <p>告诉开发者哪段玩得开心、在哪卡住，或你想看到什么。</p>
+      <label>昵称（选填）<input name="author" maxlength="24" autocomplete="nickname"></label>
+      <label>留言<textarea name="message" required maxlength="1000" rows="5"></textarea></label>
+      <div class="feedback-actions">
+        <button type="submit">提交留言</button>
+        <span id="feedback-status" role="status"></span>
+      </div>
+    </form>
+  </dialog>
+  <script src="src/core/projection.js"></script>
+  <script src="src/core/canvas-game.js"></script>
+  <script src="src/world/map.js"></script>
+  <script src="src/core/geometry.js"></script>
+  <script src="src/game/rules.js"></script>
+  <script src="src/world/threats.js"></script>
+  <script src="src/game/simulation.js"></script>
+  <script src="src/game/settlement.js"></script>
+  <script src="src/game/expedition.js"></script>
+  <script src="src/game/night-defense.js"></script>
+  <script src="src/game/save.js"></script>
+  <script src="src/game/tutorial.js"></script>
+  <script src="src/game/spells.js"></script>
+  <script src="src/game/recruitment.js"></script>
+  <script src="src/game/realm.js"></script>
+  <script src="art/sprites/theme.js"></script>
+  <script src="art/sprites/pixels.js"></script>
+  <script src="art/sprites/typography.js"></script>
+  <script src="art/sprites/actors.js"></script>
+  <script src="art/sprites/creatures.js"></script>
+  <script src="art/sprites/wanderer.js"></script>
+  <script src="art/sprites/mount.js"></script>
+  <script src="art/sprites/bosses.js"></script>
+  <script src="art/sprites/landscape.js"></script>
+  <script src="art/sprites/wildlife.js"></script>
+  <script src="art/sprites/icons.js"></script>
+  <script src="art/sprites/structures.js"></script>
+  <script src="art/sprites/monuments.js"></script>
+  <script src="src/ui/world-view.js"></script>
+  <script src="src/ui/title-scene.js"></script>
+  <script src="src/ui/view.js"></script>
+  <script src="src/browser/main.js"></script>
+  <script src="src/browser/feedback.js"></script>
+</body>
+</html>

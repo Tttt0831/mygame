@@ -1,0 +1,221 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>长夜归途 · 正式版玩法测试</title>
+<canvas id="game"></canvas>
+<pre id="result">未运行</pre>
+<script src="../src/arena.js"></script>
+<script src="../src/game.js"></script>
+<script src="../src/campaign-map.js"></script>
+<script src="../src/campaign.js"></script>
+<script src="../src/campaign-view.js"></script>
+<script>
+  const checks = [];
+  function check(name, ok) {
+    checks.push({ name, ok: !!ok });
+    if (!ok) throw new Error(name);
+  }
+  try {
+    const game = new LastStandCampaign.Campaign(document.getElementById('game'));
+    const { COLS, ROWS, cell, distance } = LastStandMap;
+    game.resize(960, 600);
+    game.draw();
+    game.pointerDown(480, 370, 1, false, 0);
+    check('入口可开始正式版，地图为 5000 格', game.state === 'playing' && COLS * ROWS === 5000);
+    check('开局只揭开营地附近，远处地点没有标记', game.exploration.has(game.camp) &&
+      !game.exploration.has(game.map.helipad) && game.discoveredNests().length === 0 && !game.tracked);
+    game.openModal('map');
+    check('大地图无法选中未发现的远处地点', LastStandCampaignView.buttons(game).length === 2);
+    game.modal = null;
+    game.pointerDown(861, 482, 2, true, 0);
+    game.pointerUp(2, true);
+    game.update(0.05);
+    check('同一帧内轻点开火也能射击', game.shots.length === 1);
+    game.map.ruins.clear();
+    game.nav.invalidate();
+    game.phaseLeft = 1000;
+
+    function put(point) { Object.assign(game.player, { x: point.x, y: point.y }); }
+    function advance(condition, seconds) {
+      for (let i = 0; i < seconds * 20 && !condition(); i++) game.update(0.05);
+      return condition();
+    }
+
+    const site = game.map.refugees[0];
+    put(site);
+    game.update(0);
+    check('走到难民营后揭开当地地图', game.exploration.has(site));
+    const initialGold = game.coins;
+    game.keyDown('KeyF');
+    const recruit = game.residents[0];
+    check('在难民营招募扣金币，居民开始步行回营', game.coins === initialGold - 3 && recruit && !recruit.arrived);
+    put(game.camp);
+    game.train('archer');
+    check('居民抵达前无法转职', recruit.role === 'resident');
+    check('居民实际行走抵达主营地', advance(() => recruit.arrived, 20) && distance(recruit, site) > 90);
+    check('离开后仍保留探索记录', game.exploration.has(site));
+    game.keyDown('Digit1');
+    const beforeProduction = game.coins;
+    check('抵达营地后转职为弓箭手', recruit.role === 'archer');
+    check('弓箭手离营打猎并回营交金币', advance(() => game.coins > beforeProduction, 25));
+
+    for (const role of ['builder', 'farmer']) game.residents.push(game.makeResident(game.camp, role, undefined, true));
+    const builder = game.residents.find(p => p.role === 'builder');
+    const farmer = game.residents.find(p => p.role === 'farmer');
+    check('工人和农民分别在对应地点生产', advance(() => builder.carrying > 0 && farmer.carrying > 0, 20));
+    const soldier = game.makeResident(game.camp, 'warrior', undefined, true);
+    game.residents.push(soldier);
+    game.prepareRaid();
+    check('远征不能选未探索的巢穴', game.modal === null && game.raid === null);
+    const goal = game.map.nests[2];
+    put({ x: goal.x - 195, y: goal.y });
+    game.update(0);
+    put(game.camp);
+    game.prepareRaid();
+    check('远征界面选择巢穴和两种职业', game.modal === 'raid' && game.selected.has(soldier.id) && game.selected.has(recruit.id));
+    game.togglePerson(soldier.id);
+    game.dispatchRaid();
+    check('仅有弓箭手无法发起远征', game.raid === null);
+    game.togglePerson(soldier.id);
+    game.dispatchRaid();
+    const raid = game.raid;
+    check('远征队实际出发并摧毁巢穴', raid && advance(() => raid.target.hp <= 0, 45));
+    put(raid.target);
+    raid.target.spawn = 0;
+    game.enemies.length = 0;
+    game.updateWorld(0.25);
+    check('经过被摧毁的巢穴时不生成怪物', game.enemies.length === 0 && raid.target.repair > 0);
+    for (const nest of game.map.nests) if (nest.hp > 0) game.destroyNest(nest);
+    check('所有巢穴被摧毁立即进入清明', game.phase === 'clear' && game.phaseLeft > 0);
+    game.changePhase('night');
+    game.spawnClock = 0;
+    game.updateWorld(0.05);
+    check('黑夜仍会在地图上随机生成少量怪物', game.enemies.length === 1 && game.map.nests.every(n => n.hp === 0));
+    game.enemies.length = 0;
+    game.loot.length = 0;
+    game.changePhase('clear');
+    const activeResidents = game.residents;
+    game.residents = [];
+    const remote = { x: game.camp.x + 410, y: game.camp.y };
+    put({ x: game.camp.x - 310, y: game.camp.y });
+    game.spawnEnemy(remote);
+    game.updateEnemies(0.05);
+    check('白天远处怪物留在巢穴附近', game.enemies[0].x === remote.x);
+    const closeToCamp = { x: game.camp.x + 110, y: game.camp.y };
+    game.spawnEnemy(closeToCamp);
+    game.updateEnemies(0.05);
+    check('白天怪物进入营地警戒范围后会进攻', game.enemies[1].x < closeToCamp.x);
+    game.enemies.pop();
+    game.changePhase('night');
+    game.updateEnemies(0.05);
+    check('入夜后怪物开始向营地进攻', game.enemies[0].x < remote.x);
+    game.enemies[0].hp = 0;
+    const goldBeforeKill = game.coins;
+    game.updateEnemies(0.05);
+    const drop = game.loot.find(item => item.kind === 'tokens');
+    put(drop);
+    game.update(0);
+    check('怪物掉落和金币分开结算', game.coins === goldBeforeKill && game.tokens === 1);
+    game.changePhase('blood');
+    game.spawnEnemy(remote);
+    check('血月怪物拥有更高生命和攻击力', game.enemies[0].maxHp > 3 && game.enemies[0].strength > 1);
+    game.enemies.length = 0;
+    game.changePhase('night');
+    raid.target.repair = 0.05;
+    game.updateWorld(0.05);
+    game.updateWorld(1.1);
+    check('巢穴修复后恢复生成怪物', raid.target.hp === raid.target.maxHp && game.enemies.some(e => raid.target.entrances.includes(e.home)));
+    game.enemies.length = 0;
+    game.residents = activeResidents;
+
+    game.coins = 50;
+    put(game.camp);
+    for (let row = -3; row <= 3 && game.walls.size < 7; row++) {
+      for (let col = -3; col <= 3 && game.walls.size < 7; col++) {
+        if (Math.hypot(col, row) >= 2 && Math.hypot(col, row) <= 3) {
+          game.buildWall({ x: game.camp.x + col * 40, y: game.camp.y + row * 40 });
+        }
+      }
+    }
+    check('营地可以建造超过六堵路障', game.walls.size >= 7);
+    game.walls.clear();
+    game.nav.invalidate();
+    const positions = game.residents.map(p => ({ x: p.x, y: p.y }));
+    game.residents.forEach(p => Object.assign(p, { x: game.camp.x, y: game.camp.y }));
+    for (const [x, y] of [[40, 0], [-40, 0], [0, 40], [0, -40]]) {
+      game.buildWall({ x: game.camp.x + x, y: game.camp.y + y });
+    }
+    const wall = game.walls.get(cell(game.camp.x + 40, game.camp.y));
+    const wallKey = cell(wall.x, wall.y);
+    game.spawnEnemy({ x: wall.x + 33, y: wall.y });
+    put({ x: game.camp.x - 420, y: game.camp.y });
+    wall.hp = 1;
+    game.updateEnemies(0.05);
+    check('怪物摧毁路障后格子重新通行', !game.nav.blocked(wallKey));
+    game.residents.forEach((p, i) => Object.assign(p, positions[i]));
+    game.enemies.length = 0;
+    game.player.hp = 0;
+    const deathX = game.player.x;
+    game.update(0);
+    check('玩家原地掉金币并在主营地复活', game.player.hp === game.player.maxHp && game.player.x === game.camp.x &&
+      game.loot.some(item => item.kind === 'coins' && item.x === deathX));
+
+    game.walls.clear();
+    game.nav.invalidate();
+    game.coins = 30;
+    game.upgrade();
+    check('主营地升级提高耐久', game.camp.level === 2 && game.camp.maxHp > 24);
+    game.changePhase('day');
+    for (const material of game.map.materials) { put(material); game.interact(); }
+    put(game.camp);
+    game.interact();
+    check('收集各地材料后回营组装信号弹', game.flare && game.materialCount === 3);
+    put(game.map.helipad);
+    game.interact();
+    check('白昼不能发射，信号弹继续保留', game.flare && !game.helicopter);
+    game.changePhase('clear');
+    game.interact();
+    check('清明发射后居民前往着陆点', game.helicopter && game.gathering);
+    game.draw();
+    check('直升机抵达且居民全部完成集结', advance(() => game.helicopter.arrival === 0 && game.boarded.length === game.residents.length, 24));
+    game.interact();
+    check('直升机接走所有集结居民并保留职业', game.state === 'safe' && game.safe.length === 4 && game.safe.some(p => p.role === 'warrior'));
+    game.togglePerson(recruit.id);
+    game.depart();
+    check('下一张地图继承选派居民，其余留守安全营地', game.chapter === 2 && game.residents.length === 1 &&
+      game.residents[0].id === recruit.id && game.residents[0].role === 'archer' && game.safe.length === 3);
+    check('下一轮地图需要重新探索', game.discoveredNests().length === 0 && !game.exploration.has(game.map.helipad));
+
+    const { NEST_RANGE, NEST_LEASH } = LastStandCampaign;
+    game.map.ruins.clear();
+    game.nav.invalidate();
+    const nest = game.map.nests[0];
+    check('巢穴本体占五格并阻挡通行', nest.footprint.length === 5 && nest.footprint.every(i => game.nav.blocked(i)));
+    put({ x: nest.x + NEST_RANGE + 25, y: nest.y + 40 });
+    game.updateWorld(0.05);
+    check('巢穴警戒圈外不会唤出守卫', game.enemies.length === 0);
+    put({ x: nest.x + NEST_RANGE - 20, y: nest.y + 40 });
+    game.update(0.05);
+    const guard = game.enemies[0];
+    check('进入警戒圈后生成普通巢穴守卫', game.enemies.length === 1 && guard.nest === nest && guard.pursuer === game.player);
+    guard.x = nest.x + 95;
+    guard.y = nest.y + 40;
+    game.shoot(game.player, Math.PI, 690, '#fff');
+    game.updateShots(0.05);
+    const reinforcement = game.enemies.find(e => e.reinforcement);
+    check('击中守卫才会召出更强的增援', guard.hp < guard.maxHp && reinforcement &&
+      reinforcement.pursuer === game.player && reinforcement.maxHp > guard.maxHp && reinforcement.strength > guard.strength);
+    game.hitEnemy(guard, 1, game.player);
+    check('同一次接战不会重复召出增援', game.enemies.length === 2);
+    put({ x: nest.x + NEST_RANGE + 34, y: nest.y + 40 });
+    game.updateEnemies(0.05);
+    check('白天走出警戒圈后仍会继续追击一段距离', guard.pursuer === game.player && guard.x > nest.x + 95);
+    put({ x: nest.x + NEST_LEASH + 50, y: nest.y + 40 });
+    game.updateEnemies(0.05);
+    check('超出追击距离后停止追击并退回巢穴入口', !guard.pursuer && !reinforcement.pursuer &&
+      advance(() => distance(guard, guard.home) < 15 && distance(reinforcement, reinforcement.home) < 15, 12));
+    game.draw();
+    document.getElementById('result').textContent = JSON.stringify({ passed: checks.length, checks });
+  } catch (error) {
+    document.getElementById('result').textContent = JSON.stringify({ failed: error.message, checks });
+  }
+</script>

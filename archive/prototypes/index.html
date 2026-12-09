@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="theme-color" content="#15231e">
+  <title>玩法原型归档</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: #0f1815; color: #e5ddc4; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+    body { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; padding: 18px; gap: 14px; background: radial-gradient(ellipse at 50% 44%, #26382a, #0f1815 75%); }
+    canvas { display: block; width: min(100%, 1120px, calc((100vh - 86px) * 1.6)); aspect-ratio: 8 / 5; background: #1e2c23; outline: 1px solid #756043; box-shadow: 0 25px 70px #0009; touch-action: none; }
+    .help { width: min(100%, 1120px); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 18px; color: #b0b9a7; font-size: 13px; }
+    .help a { color: #d7b783; }
+    @media (max-width: 700px), (pointer: coarse) { body { padding: 0; min-height: 100dvh; gap: 0; } .help { display: none; } canvas { width: min(100vw, calc(100dvh * 1.6)); outline: 0; box-shadow: none; } }
+  </style>
+</head>
+<body>
+  <canvas id="game" aria-label="The Long Night Home 游戏画面"></canvas>
+  <div class="help"><span>WASD 移动 · F 互动 · B 建造 · G 工坊 · U 升阶 · V 回防 · Esc 暂停与保存 · 点击图标或按数字键选择，右键执行</span><a href="?mvp">五波守城 MVP</a></div>
+  <script src="src/arena.js"></script>
+  <script src="src/game.js"></script>
+  <script src="src/campaign-map.js"></script>
+  <script src="src/campaign.js"></script>
+  <script src="src/campaign-view.js"></script>
+  <script src="src/browser.js"></script>
+</body>
+</html>

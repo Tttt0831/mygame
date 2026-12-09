@@ -1,0 +1,914 @@
+(function (root) {
+  'use strict';
+
+  const { PARTS, WORKSHOPS, BARRACKS_UPGRADE, PLANS, MAX_CHAPTER, BANK_GOAL, BANK_SITE, MERCHANT_WORKERS, FOUNDATION_WORK, BOSS_DROP_LIMIT, ROLES, PHASES, TEAM_MAX,
+    CAMP_UPGRADE_COSTS, WALL_RELOCATION_COST,
+    STAFF_AWAKEN_COST, SPELLS, SPECIALTIES, REFUGEE_COST, residentName, residentIdentity, residentMaxHp,
+    FARM_UPGRADES, PRIEST_PROMOTION_COST, MAX_CAMP_LEVEL } = root.LongNightRules;
+  const { INK, PANEL, BORDER, GOLD, TEXT, MUTE, PERIOD, CAMP_NAMES, MAP_FRAME, ROLE_ICONS, PART_ICONS } = root.LongNightTheme;
+  const threats = root.LastStandThreats;
+  const expedition = root.LongNightExpedition;
+  const recruitment = root.LongNightRecruitment;
+  const { COLS, SIZE, WIDTH, clamp, distance } = root.LastStandMap;
+  const { world } = root.LongNightWorldView;
+  const { titleScene, titleLockup } = root.LongNightTitle;
+  const art = root.LastStandRealmArt;
+
+  const BEARINGS = ['东', '东南', '南', '西南', '西', '西北', '北', '东北'];
+  const SPELL_SLOTS = ['KeyQ', 'KeyE'];
+  const SPELL_DETAILS = {
+    KeyQ: r => ['短暂预警后落雷，中心伤害更高。', `中心 ${r.centerDamage} · 边缘 ${r.edgeDamage} 伤害`],
+    KeyE: r => ['把敌人拉到一起，重型怪抗牵引。', `范围 ${r.radius} · 持续 ${r.duration} 秒`],
+    groundFire: r => ['在方形地块燃起持续伤害的火焰。', `边长 ${r.half * 2} · 每半秒 ${r.damage} 伤害 · 持续 ${r.duration} 秒`],
+    bounty: r => ['施法时消耗魔晶，立刻获得金币。', `${r.crystals} 魔晶 → ${r.gold} 金币`],
+    blessing: r => ['标记区域内的友军，并立即回复生命。', `回复 ${r.heal} · 增伤 ${Math.round(r.bonus * 100)}% · 减伤 ${Math.round(r.reduction * 100)}% · ${r.duration} 秒`],
+    barrier: r => ['在空地升起一段可被怪物打碎的石障。', `${r.hp} 耐久 · 持续 ${r.duration} 秒`],
+    elemental: r => ['召唤大地精灵，守住落点附近。', `${r.hp} 生命 · ${r.damage} 伤害 · 存在 ${r.duration} 秒`],
+    starSeal: r => ['标记敌军。首领与独眼巨人仅受易伤。', `沉默 ${r.silence} 秒 · 易伤 ${Math.round(r.exposure * 100)}% · ${r.duration} 秒`]
+  };
+  const CAMP_TABS = [
+    { key: 'construction', title: '施工', rows: Object.keys(PLANS).length },
+    { key: 'workshops', title: '工坊', rows: Object.keys(WORKSHOPS).length + 4, rowHeight: 36 },
+    { key: 'upgrades', title: '升阶', rows: 7 }
+  ];
+
+  function button(x, y, w, h, title, run, note = '', active = false) { return { x, y, w, h, title, run, note, active }; }
+
+  function action(x, w, title, icon, keycap, run, active = false) {
+    return { ...button(x, 550, w, 38, title, run, '', active), icon, keycap };
+  }
+
+  function tiles(game, list, make, columns = 3) {
+    const size = columns * 2, start = game.page * size;
+    const result = list.slice(start, start + size).map((entry, i) => make(entry, i % columns, Math.floor(i / columns)));
+    if (game.page > 0) result.push(button(189, 462, 74, 38, '上一页', () => game.page--));
+    if (start + size < list.length) result.push(button(697, 462, 74, 38, '下一页', () => game.page++));
+    return result;
+  }
+
+  const PERSONNEL_TABS = [['staff', '在岗'], ['reserve', '待转职'], ['lost', '阵亡']];
+  const PERSONNEL_PAGE_SIZE = 6;
+
+  function personnelList(game) {
+    const role = game.personnelRole, tab = game.personnelTab;
+    let list;
+    if (tab === 'lost') list = game.casualties.slice().reverse();
+    else if (tab === 'reserve') list = game.residents.filter(p => p.hp > 0 && p.role === 'resident' && !p.merchant);
+    else {
+      list = game.residents.filter(p => p.role === role && p.hp > 0);
+      if (role === 'archer') for (const tower of game.towers.values()) {
+        if (tower.garrison) list.push({ ...tower.garrison, tower });
+      }
+      list.sort((a, b) => a.id - b.id);
+    }
+    const start = game.page * PERSONNEL_PAGE_SIZE;
+    const shown = list.slice(start, start + PERSONNEL_PAGE_SIZE);
+    return { list, shown, current: shown.find(p => p.id === game.personnelSelection) || shown[0] };
+  }
+
+  function personnelStatus(game, person) {
+    if (person.reason) return `第 ${person.chapter} 章 · 第 ${person.day} 日 · ${person.reason}`;
+    if (person.tower) return '驻守弓塔';
+    if (!person.arrived) return '正在回营';
+    if (game.raid?.team.includes(person)) return '远征中';
+    if (person.activity) return person.activity;
+    return game.inTerritory(person) ? '在营地' : '在营地外';
+  }
+
+  function personnelButtons(game, close) {
+    const role = game.personnelRole, tab = game.personnelTab, workshop = WORKSHOPS[role];
+    const { list, shown, current } = personnelList(game);
+    const manage = game.canManagePersonnel(role);
+    const ready = manage && current && game.personnelAvailable(current);
+    const tools = game.workshops.get(role).tools;
+    const currency = workshop.toolCurrency === 'tokens' ? ' 魔晶' : ' 金';
+    const result = [close,
+      ...Object.entries(WORKSHOPS).filter(([kind]) => game.workshops.has(kind)).map(([kind, item], i) =>
+        button(180 + i * 124, 151, 116, 30, item.name, () => game.openPersonnel(kind), '', kind === role)),
+      ...PERSONNEL_TABS.map(([key, title], i) => button(180 + i * 93, 193, 86, 30, title, () => {
+        game.personnelTab = key;
+        game.personnelSelection = null;
+        game.page = 0;
+      }, '', key === tab)),
+      ...shown.map((p, i) => button(180, 231 + i * 38, 272, 34, residentIdentity(p), () => { game.personnelSelection = p.id; },
+        personnelStatus(game, p), p === current)),
+      button(482, 465, 146, 43, '购置' + workshop.tool, () => game.buyTool(role), `${ROLES[role].cost}${currency}`, manage)];
+    if (game.page > 0) result.push(button(180, 470, 82, 30, '上一页', () => game.page--));
+    if ((game.page + 1) * PERSONNEL_PAGE_SIZE < list.length) result.push(button(370, 470, 82, 30, '下一页', () => game.page++));
+    if (role === 'builder') result.push(button(639, 465, 142, 43, '工程预存', () => game.openMaintenance()));
+    if (role === 'priest') result.push(button(639, 465, 142, 43, '自动招募', () => game.openMonastery()));
+    if (!current || tab === 'lost') return result;
+    if (tab === 'reserve') {
+      result.push(button(482, 343, 299, 48, '转职为' + ROLES[role].name, () => {
+        if (!game.assignPersonnel(current, role)) return;
+        game.personnelTab = 'staff';
+        game.personnelSelection = current.id;
+        game.page = Math.floor(personnelList(game).list.indexOf(current) / PERSONNEL_PAGE_SIZE);
+      },
+        tools ? '使用 1 件库存装备' : `购置装备 · ${ROLES[role].cost}${currency}`, !!ready));
+    } else if (ready) {
+      const payer = role === 'priest' ? game.tokens : game.coins;
+      const specialties = game.specialtiesFor(current);
+      if (specialties.length) {
+        for (const [i, key] of specialties.entries()) {
+          const branch = SPECIALTIES[key];
+          result.push(button(482, 342 + i * 47, 299, 43, branch.name, () => game.chooseSpecialty(key, current, true),
+            `${branch.cost}${currency} · ${branch.detail}`, payer >= branch.cost));
+        }
+      } else if (role === 'farmer') {
+        const farm = [...game.farms.values()].find(p => p.owner === current.id);
+        if (game.canUpgradeFarm(farm)) {
+          const rank = farm.rank + 1, cost = FARM_UPGRADES[rank].price;
+          result.push(button(482, 343, 299, 48, `农舍升至 ${rank} 级`, () => game.promotePersonnel(current), `${cost} 金`, payer >= cost));
+        }
+      } else if (role === 'priest' ? game.canUpgradePriest(current) : game.canPromote(current)) {
+        const cost = role === 'priest' ? PRIEST_PROMOTION_COST : ROLES[role].promotion.cost;
+        result.push(button(482, 343, 299, 48, '升阶', () => game.promotePersonnel(current), `${cost}${currency}`, payer >= cost));
+      }
+    }
+    return result;
+  }
+
+  function slotButtons(game) {
+    if (game.modal === 'overwrite') return [
+      button(287, 383, 184, 50, '取消覆盖', () => game.showSaveSlots()),
+      button(489, 383, 184, 50, '确认覆盖', () => game.selectSaveSlot(game.overwriteSlot, true), '', true)
+    ];
+    return [
+      button(734, 148, 67, 36, '返回', () => { game.modal = null; }),
+      ...game.saveSlots.flatMap((save, slot) => {
+        const x = 175 + slot * 209;
+        return [
+          button(x + 12, 330, 170, 48, save ? '继续战役' : '开启新战役', () => game.selectSaveSlot(slot), '', true),
+          ...(save ? [button(x + 12, 388, 170, 42, '新战役覆盖此存档', () => game.selectSaveSlot(slot, true))] : [])
+        ];
+      })
+    ];
+  }
+
+  function tutorialButtons(game) {
+    const training = game.tutorial;
+    if (training.completed) return [button(365, 391, 230, 56, '返回主菜单', () => game.exitTutorial(), '', true)];
+    if (game.state === 'lost') return [
+      button(272, 390, 198, 53, '重试本课', () => game.startTutorial(training.step), '', true),
+      button(490, 390, 198, 53, '退出教学', () => game.exitTutorial())
+    ];
+    if (game.modal === 'pause') return [
+      button(341, 240, 278, 51, '继续练习', () => { game.modal = null; }, '', true),
+      button(341, 304, 278, 51, '重练本课', () => game.startTutorial(training.step)),
+      button(341, 368, 278, 51, '退出教学', () => game.exitTutorial())
+    ];
+    if (game.modal || game.state !== 'playing' || game.sidePanel) return [];
+    return [button(784, 145, 146, 40, training.done ? '下一课' : '跳过本课', () => {
+      if (training.step + 1 < root.LongNightTutorial.lessons.length) game.startTutorial(training.step + 1);
+      else game.exitTutorial();
+    }, '', training.done)];
+  }
+
+  function buttons(game, interaction = game.state === 'playing' && !game.modal ? game.interaction() : null) {
+    const close = button(746, 112, 62, 34, '返回', () => { game.modal = null; });
+    if (game.state === 'menu') {
+      return game.modal ? slotButtons(game) : [
+        { ...button(152, 370, 220, 54, '战役存档', () => game.showSaveSlots(), '三个存档位 · Enter', true), style: 'plaque' },
+        { ...button(152, 436, 220, 46, '新手教学', () => game.startTutorial(), '十课掌握全部玩法'), style: 'plaque' }
+      ];
+    }
+    const training = game.tutorial ? tutorialButtons(game) : [];
+    if (game.tutorial && (game.state !== 'playing' || game.modal === 'pause')) return training;
+    if (game.state === 'lost') return [
+      button(271, 391, 198, 56, '再次出征', () => game.restart(), '', true),
+      button(491, 391, 198, 56, '返回存档', () => game.showSaveSlots())
+    ];
+    if (game.state === 'won') return [button(363, 391, 234, 59, '返回存档', () => game.showSaveSlots(), '', true)];
+    if (game.state === 'safe') {
+      return [...tiles(game, game.safe, (p, x, y) => button(189 + x * 196, 215 + y * 73, 184, 52,
+        residentIdentity(p), () => game.togglePerson(p.id),
+        residentName(p) + (game.selected.has(p.id) ? ' · 随队出征' : ' · 留守营地'), game.selected.has(p.id))),
+      button(365, 452, 230, 55, game.retrying ? '再次出征' : '前往下一区域', () => game.depart(), game.selected.size + ' / ' + TEAM_MAX + ' 人', true)];
+    }
+    if (game.modal === 'bank') return [close, button(363, 350, 234, 56, '存入 10 金币', () => game.deposit(), '每个游戏日可存一次', true)];
+    if (game.modal === 'personnel') return personnelButtons(game, close);
+    if (game.modal === 'monastery') {
+      const order = recruitment.board(game);
+      if (!order) return [close];
+      return [close,
+        button(642, 112, 95, 34, '人员', () => game.openPersonnel('priest')),
+        button(187, 308, 180, 48, '存入 6 金', () => game.depositRecruitment(6), '', game.coins >= 6),
+        button(395, 308, 180, 48, '存入 12 金', () => game.depositRecruitment(12), '', game.coins >= 12),
+        button(603, 308, 180, 48, '取回余额', () => game.withdrawRecruitment(), '', order.fund > 0),
+        button(245, 384, 219, 54, order.enabled ? '暂停自动招募' : '开启自动招募', () => game.toggleRecruitment(), '', true),
+        button(494, 384, 219, 54, '购置魔晶圣印', () => game.buyTool('priest'), `${ROLES.priest.cost} 魔晶`, game.tokens >= ROLES.priest.cost)];
+    }
+    if (game.modal === 'maintenance') return [close,
+      button(642, 112, 95, 34, '人员', () => game.openPersonnel('builder')),
+      button(242, 323, 146, 48, '预存 5 金', () => game.depositMaintenance(5), '', true),
+      button(407, 323, 146, 48, '预存 10 金', () => game.depositMaintenance(10), '', true),
+      button(572, 323, 146, 48, '购置木槌', () => game.buyTool('builder'), '4 金'),
+      button(356, 396, 248, 49, '迁墙到最新边界', () => game.openWallRelocation(), `${WALL_RELOCATION_COST} 金 · 先查看方案`)];
+    if (game.modal === 'wallRelocation') {
+      const { moves, reused } = game.wallRelocation;
+      return [
+        button(746, 112, 62, 34, '返回', () => game.openMaintenance()),
+        ...((moves.length || reused.length) ? [button(362, 392, 236, 53, '付费迁墙', () => game.relocateWalls(),
+          `${WALL_RELOCATION_COST} 金 · 钱袋 ${game.coins}`, game.coins >= WALL_RELOCATION_COST)] : [])
+      ];
+    }
+    if (game.modal === 'parts') return [close];
+    if (game.modal === 'magic') {
+      const key = game.selectedSpell, spell = SPELLS[key], rank = game.spellRank(key), next = spell.ranks[rank];
+      const prerequisite = !game.parts.explore ? '需要引龙古符' : !game.staffAwake ? '先唤醒法杖' : '';
+      return [close, ...Object.entries(SPELLS).map(([id, choice], i) => {
+        const slot = SPELL_SLOTS.find(s => game.spellSlots[s] === id && game.spellRank(id));
+        const level = game.spellRank(id);
+        return { ...button(180, 173 + i * 38, 238, 34, choice.name, () => { game.selectedSpell = id; },
+          level ? `${level} 阶` : '未学', id === key), icon: 'gem', keycap: slot?.at(-1) };
+      }),
+      button(448, 306, 344, 49, next ? (rank ? `升至 ${rank + 1} 阶` : `学习${spell.name}`) : '已满阶',
+        () => rank ? game.upgradeSpell(key) : game.learnSpell(key), next ? prerequisite || `${next.cost} 魔晶` : '',
+        !!next && !prerequisite && game.nearCamp && game.tokens >= next.cost),
+      ...SPELL_SLOTS.map((slot, i) => {
+        const equipped = game.spellSlots[slot] === key && rank;
+        return button(448 + i * 175, 367, 169, 45, `${equipped ? '已装备' : '装备到'} ${slot.at(-1)}`,
+          () => game.equipSpell(key, slot), '', !!rank && game.nearCamp && !game.night);
+      }),
+      ...(game.staffAwake ? [button(448, 445, 169, 42, '强化法杖伤害', () => game.evolve('staff'), game.staff < 4 ? `${5 + game.staff * 3} 魔晶` : '已满阶'),
+        button(623, 445, 169, 42, '强化法杖射速', () => game.evolve('magic'), game.magic < 4 ? `${5 + game.magic * 3} 魔晶` : '已满阶')]
+        : [button(448, 445, 344, 42, '唤醒法杖', () => game.awakenStaff(), `${STAFF_AWAKEN_COST} 魔晶`, true)])];
+    }
+    if (game.modal === 'specialty') return [close, ...game.specialtiesFor(game.specialtyTarget).map((key, i) => {
+      const branch = SPECIALTIES[key];
+      return button(210 + i * 285, 222, 254, 64, branch.name, () => game.chooseSpecialty(key),
+        branch.cost + (branch.role === 'priest' ? ' 魔晶' : ' 金'), true);
+    })];
+    if (game.modal === 'pause') return [close,
+      button(341, 240, 278, 51, '继续游戏', () => { game.modal = null; }),
+      button(341, 304, 278, 51, '保存进度', () => game.saveManually(), '', true),
+      button(341, 368, 278, 51, '保存并返回主菜单', () => game.saveManually(true))];
+    if (game.modal === 'raid') {
+      const finalAvailable = game.camp.level >= MAX_CAMP_LEVEL;
+      return [close, ...game.discoveredNests().map((n, i) => button(185 + i * 199, 182, 186, 46, '巢穴 ' + n.id,
+        () => { if (n.hp > 0) game.raidTarget = n; }, n.hp ? `${Math.ceil(n.hp)}/${n.maxHp} 耐久` : '修复中', game.raidTarget === n)),
+      ...tiles(game, game.raidCandidates(), (p, x, y) => button(185 + x * 199, 253 + y * 58, 186, 46,
+        residentIdentity(p), () => game.togglePerson(p.id), residentName(p) + (game.selected.has(p.id) ? ' · 已选派' : ' · 留守'), game.selected.has(p.id))),
+      button(finalAvailable ? 273 : 365, 454, finalAvailable ? 180 : 230, 52, '普通远征', () => game.dispatchRaid(), '一名战士与一名弓箭手起', true),
+      ...(finalAvailable ? [button(494, 454, 193, 52, '主巢决战', () => game.dispatchRaid(true), '15–20 人 · 攻城车可选', true),
+        button(540, 390, 228, 43, '推荐编队 · ' + game.selected.size + ' 人', () => game.assembleExpedition(), '自动挑选最多 18 人')] : [])];
+    }
+    if (game.modal === 'map') return [close, ...knownSites(game).map(site => {
+      const p = mapPoint(site, fitMap(game, MAP_FRAME, true));
+      return button(p.x - 10, p.y - 9, 20, 20, null, () => { game.tracked = site; game.modal = null; });
+    })];
+    const follower = ['promote', 'specialize'].includes(interaction?.kind) && game.canHireFollower(interaction.site) ? interaction.site : null;
+    return [button(126, 19, 46, 27, '暂停', () => game.openModal('pause')),
+      button(499, 61, 110, 28, null, () => game.openModal('magic')),
+      button(783, 11, 162, 82, null, () => game.openModal('map')),
+      button(616, 11, 151, 82, null, () => game.openModal('parts')),
+      ...(game.canIssueNightOrders ? [
+        { ...button(751, 103, game.nightPost ? 104 : 194, 28, game.nightPostAiming ? '取消选位' : game.nightPost ? '改守位' : '选择守位',
+          () => game.aimNightPost(), '', game.nightPostAiming), icon: 'shield', keycap: game.nightPost ? '' : 'V' },
+        ...(game.nightPost ? [{ ...button(859, 103, 86, 28, '撤回', () => game.toggleDefense()), keycap: 'V' }] : [])
+      ] : [{ ...button(751, 103, 194, 28, game.raid?.final && !game.raid.returning ? '远征撤退' :
+        game.night ? '夜间守营' : game.defending ? '解除回防' : '全体回防',
+      () => game.toggleDefense(), '', game.night || game.defending), icon: 'shield', keycap: 'V' }]),
+      action(14, 104, '营地', 'build', 'B', () => game.openConstruction(), !!game.sidePanel),
+      { ...action(124, 123, game.camp.level === MAX_CAMP_LEVEL ? '修复营地' : '升级营地', 'fire', 'R', () => game.upgrade()),
+        note: (CAMP_UPGRADE_COSTS[game.camp.level] ?? 7) + ' 金' },
+      action(253, 111, game.raid ? '远征中' : '远征', 'sword', 'T', () => game.prepareRaid(), !!game.raid),
+      ...(game.map.altar && !game.dragon ? [action(370, 120, game.gathering ? '取消集结' : '集结', 'signal', 'X', () => game.toggleGather())] : []),
+      ...(follower ? [{ ...action(573, 141, follower.follow ? '解除跟随' : '雇作随从 · 2 金', 'shield', '', () => game.toggleFollower(follower)), y: 507 }] : []),
+      ...(game.staffAwake
+        ? SPELL_SLOTS.map((slot, i) => {
+          const key = game.spellSlots[slot], spell = SPELLS[key];
+          const time = game.spellTimers[key], rank = game.spellRank(key);
+          return action(500 + i * 108, 103, time > 0 ? Math.ceil(time) + '秒' : game.spellAiming === key ? '选落点' : spell.name,
+            i === 0 ? 'staff' : 'gem', slot.at(-1), () => game.useSpell(slot, true), rank > 0 && !(time > 0));
+        })
+        : [action(500, 213, '法杖与法术', 'staff', '', () => game.openModal('magic'))]),
+      ...(interaction ? [action(720, 226, interaction.label, 'hand', 'F', () => game.interact(), true)] : []),
+      ...sidebarButtons(game), ...training];
+  }
+
+  function orderName(mode) {
+    if (mode?.startsWith('promote:')) return '升级' + ROLES[mode.slice(8)].name;
+    if (mode === 'bank') return BANK_SITE.name;
+    if (mode === 'barracksUpgrade') return BARRACKS_UPGRADE.name;
+    return (PLANS[mode] || WORKSHOPS[mode])?.name;
+  }
+
+  function sidebarBounds(game) {
+    const tab = CAMP_TABS.find(item => item.key === game.sidePanel);
+    return tab ? { x: 755, y: 137, w: 192, h: 69 + tab.rows * (tab.rowHeight || 41) } : null;
+  }
+
+  function sidebarButtons(game) {
+    if (!game.sidePanel) return [];
+    function choose(key, level) {
+      if (game.camp.level < level) return game.notice(`${level} 级营地解锁`);
+      game.buildMode = key;
+      game.messageTimer = 0;
+    }
+    function workshopItem(key, item) {
+      const ws = game.workshops.get(key), toolCost = ROLES[key]?.cost;
+      if (ws && toolCost) {
+        return [item.name, `人员 · ${ws.tools} 件库存`, () => game.openPersonnel(key), key];
+      }
+      const price = item.crystalCost ? `${item.price} 金 + ${item.crystalCost} 魔晶` : `${item.price} 金 · 规划`;
+      return [item.name, ws ? '已建成' : game.workshopLock(key) || price,
+        () => ws ? game.notice('已建成') : game.selectWorkshop(key), key];
+    }
+    const barracks = game.workshops.get('warrior');
+    const barracksNote = game.camp.level < BARRACKS_UPGRADE.level ? '3 级营地解锁' :
+      !barracks ? '需要已建成的兵营' : barracks.rank >= 2 ? '已升为高级兵营' :
+        game.planAt(barracks.cell) ? '建筑师施工中' : `${BARRACKS_UPGRADE.price} 金 · 在兵营上确认`;
+    const items = game.sidePanel === 'construction' ? Object.entries(PLANS).map(([key, item]) => [item.name,
+      game.camp.level < item.level ? `${item.level} 级解锁` : key === 'tower' ? '选地新建或升阶' :
+        key === 'farm' ? `${item.price} 金起` : item.price ? `${game.planPrice(key)} 金` : '规划',
+      () => choose(key, item.level), key])
+      : game.sidePanel === 'workshops' ? Object.entries(WORKSHOPS).filter(([key]) => key !== 'priest').map(([key, item]) => workshopItem(key, item)).concat([
+        [BARRACKS_UPGRADE.name, barracksNote, () => {
+          if (game.camp.level < BARRACKS_UPGRADE.level || !barracks || barracks.rank >= 2 || game.planAt(barracks.cell)) return game.notice(barracksNote);
+          choose('barracksUpgrade', BARRACKS_UPGRADE.level);
+        }, 'barracksUpgrade'],
+        ['工程预存', game.workshops.has('builder') ? `余额 ${game.maintenanceFund} 金` : '需要木匠棚', () => game.openMaintenance()],
+        [BANK_SITE.name, game.bank ? '靠近后可存款' : game.bankPending ? '免费 · 选择地块' : '护送富商后解锁', () => game.selectBankSite(), 'bank'],
+        ['迁墙到边界', game.workshops.has('builder') ? `${WALL_RELOCATION_COST} 金 · 查看方案` : '需要木匠棚', () => game.openWallRelocation()],
+        workshopItem('priest', WORKSHOPS.priest)
+      ]) : [
+        ...['builder', 'archer', 'warrior'].map(role => {
+          const { name, promotion: { level, cost } } = ROLES[role];
+          return ['升级' + name, `${level} 级 · ${cost} 金`, () => choose('promote:' + role, level), 'promote:' + role];
+        }),
+        ['法杖与法术', `普攻 ${game.staffDamage} · 间隔 ${game.staffInterval} 秒`, () => game.openModal('magic')],
+        ['强化射速', game.magic < 4 ? `${5 + game.magic * 3} 魔晶` : '已满阶', () => game.evolve('magic')],
+        ['打造' + PARTS.craft, game.parts.craft ? '已完成' : game.foundation ? '制作中' : '3 级 · 两名建筑师', () => game.craftFoundation()],
+        ['修复营地', game.camp.level < 3 ? '3 级解锁' : '7 金', () => game.repairCamp()]
+      ];
+    const height = CAMP_TABS.find(tab => tab.key === game.sidePanel)?.rowHeight || 41;
+    return [button(910, 142, 27, 26, '×', () => game.setPanel(null)),
+      ...CAMP_TABS.map((tab, i) => button(767 + i * 47, 142, 44, 26, tab.title,
+        () => game.setPanel(tab.key), '', game.sidePanel === tab.key)),
+      ...items.map(([name, note, run, key], i) => {
+        let icon = key;
+        if (game.sidePanel === 'workshops') icon = ROLE_ICONS[key === 'barracksUpgrade' ? 'warrior' : key] || 'build';
+        if (game.sidePanel === 'upgrades') icon = ['build', 'bow', 'shield', 'staff', 'gem', 'altar', 'build'][i];
+        return { ...button(768, 175 + i * height, 170, height - 4, name, run, note, !!key && game.buildMode === key),
+          icon, keycap: String(i + 1), shortcut: 'Digit' + (i + 1) };
+      })];
+  }
+
+  function panel(c, x, y, w, h, fill = PANEL, edge = BORDER) {
+    art.rect(c, x + 2, y + h, w - 2, 3, '#05090880');
+    art.rect(c, x, y, w, h, '#0a110fef');
+    art.rect(c, x + 2, y + 2, w - 4, h - 4, edge);
+    art.rect(c, x + 3, y + 3, w - 6, h - 6, fill);
+    if (h > 20) {
+      art.rect(c, x + 3, y + 3, w - 6, Math.min(10, Math.floor(h / 4)), '#ffffff08');
+      art.rect(c, x + 3, y + h - 6, w - 6, 3, '#00000024');
+    }
+    art.rect(c, x + 6, y + 4, w - 12, 1, '#f1d29a2e');
+    for (const [dx, dy] of [[2, 2], [w - 6, 2], [2, h - 6], [w - 6, h - 6]]) {
+      art.rect(c, x + dx, y + dy, 4, 4, '#7a6141');
+      art.rect(c, x + dx + 1, y + dy + 1, 2, 2, '#d6b47a');
+    }
+  }
+
+  function dim(c, alpha) {
+    c.fillStyle = 'rgba(6,10,12,' + alpha + ')';
+    c.fillRect(0, 0, 960, 600);
+  }
+
+  function heading(game, label, x, y, align = 'left', color = null) {
+    art.pixelText(game.ctx, label, x, y, { size: 15, scale: 2, align, weight: 900,
+      ramp: color ? [color, color] : ['#fff0c8', '#f1c77f', '#d39a52'], outline: '#130c07', shadow: '#00000080' });
+  }
+
+  function hovered(game, b) {
+    const p = game.pointer;
+    return !game.touchMode && p.hover && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
+  }
+
+  function drawPersonnel(game) {
+    const role = game.personnelRole, tab = game.personnelTab;
+    const { list, current } = personnelList(game);
+    const shop = game.workshops.get(role), manage = game.canManagePersonnel(role);
+    heading(game, WORKSHOPS[role].name + ' · 人员', 180, 132);
+    game.text(`${shop.tools} 件装备 · ${game.coins} 金 · ${game.tokens} 魔晶`, 482, 210, 14, MUTE);
+    game.text(`${game.page + 1} / ${Math.max(1, Math.ceil(list.length / PERSONNEL_PAGE_SIZE))} 页`, 316, 485, 12, MUTE, 'center');
+    if (!current) {
+      game.text(tab === 'lost' ? '暂无阵亡记录' : tab === 'reserve' ? '暂无待转职居民' : '暂无该职业的在岗人员', 482, 256, 17, TEXT);
+      return;
+    }
+    const farm = role === 'farmer' && tab === 'staff' ? [...game.farms.values()].find(p => p.owner === current.id) : null;
+    game.text(residentIdentity(current), 482, 249, 26, GOLD, 'left', '800');
+    game.text(residentName(current) + (farm ? ` · ${farm.rank} 级农舍` : ''), 482, 281, 15, TEXT);
+    if (current.reason || current.tower) {
+      const status = current.tower ? `驻守 ${current.tower.rank} 级弓塔 · 工事耐久 ${Math.ceil(current.tower.hp)}/${current.tower.maxHp}` : personnelStatus(game, current);
+      game.text(status, 482, 309, 14, current.reason ? '#eda795' : MUTE);
+      return;
+    }
+    game.text(`${personnelStatus(game, current)} · 生命 ${Math.ceil(current.hp)}/${residentMaxHp(current)}`, 482, 310, 14, MUTE);
+    if (!manage) game.text('回到篝火旁或对应工坊后可调整人员。', 482, 441, 13, MUTE);
+    else if (!game.personnelAvailable(current)) game.text('该居民回营且结束当前任务后可调整。', 482, 441, 13, MUTE);
+  }
+
+  function plaque(game, b) {
+    const c = game.ctx, hot = hovered(game, b);
+    const lift = hot ? -1 : 0, y = b.y + lift;
+    art.rect(c, b.x + 3, b.y + b.h, b.w - 3, 4, '#00000070');
+    art.rect(c, b.x, y, b.w, b.h, '#120b07');
+    art.rect(c, b.x + 2, y + 2, b.w - 4, b.h - 4, b.active ? (hot ? '#d9a75c' : '#b9874a') : (hot ? '#8c7354' : '#6a5640'));
+    art.rect(c, b.x + 4, y + 4, b.w - 8, b.h - 8, b.active ? (hot ? '#6e4a26' : '#5a3c20') : (hot ? '#33402f' : '#26302a'));
+    art.rect(c, b.x + 4, y + 4, b.w - 8, 3, b.active ? '#8a5f33' : '#3a4639');
+    art.rect(c, b.x + 4, y + b.h - 7, b.w - 8, 3, '#00000038');
+    for (const dx of [6, b.w - 10]) for (const dy of [6, b.h - 10]) {
+      art.rect(c, b.x + dx, y + dy, 4, 4, '#2a1b10'); art.rect(c, b.x + dx + 1, y + dy + 1, 2, 2, b.active ? '#f2cc84' : '#a99067');
+    }
+    if (hot) { art.rect(c, b.x - 12, y + b.h / 2 - 4, 6, 8, '#f2cc84'); art.rect(c, b.x - 9, y + b.h / 2 - 2, 3, 4, '#fff1c5'); }
+    game.text(b.title, b.x + b.w / 2, y + b.h * (b.note ? 0.4 : 0.5), b.h > 50 ? 19 : 17, b.active ? '#fff1d4' : TEXT, 'center', '800');
+    if (b.note) game.text(b.note, b.x + b.w / 2, y + b.h * 0.74, 10, b.active ? '#f1cd8f' : MUTE, 'center');
+  }
+
+  function renderButton(game, b) {
+    if (!b.title) return;
+    if (b.style === 'plaque') return plaque(game, b);
+    const hot = hovered(game, b);
+    panel(game.ctx, b.x, b.y, b.w, b.h, b.active ? (hot ? '#664d33' : '#55412d') : (hot ? '#334438' : '#27352e'),
+      b.active || hot ? '#b6925f' : BORDER);
+    if (b.icon) art.icon(game.ctx, b.icon, b.x + 8, b.y + (b.h - 18) / 2, 1.8);
+    const align = b.icon ? 'left' : 'center';
+    const x = b.icon ? b.x + 33 : b.x + b.w / 2;
+    const titleSize = b.icon ? (b.title.length > 9 ? 12 : 14) : (b.w > 157 ? 16 : 14);
+    game.text(b.title, x, b.y + b.h * (b.note ? 0.34 : 0.5), titleSize, TEXT, align, '800');
+    if (b.note) game.text(b.note, x, b.y + b.h * 0.73, 10, b.active ? GOLD : MUTE, align);
+    if (b.keycap) {
+      art.rect(game.ctx, b.x + b.w - 21, b.y + (b.h - 15) / 2, 14, 15, '#1b241f');
+      game.text(b.keycap, b.x + b.w - 14, b.y + b.h / 2, 10, GOLD, 'center');
+    }
+  }
+
+  function knownSites(game) {
+    const group = recruitment.trip(game), target = group?.target;
+    const guide = group && game.residents.find(p => p.id === group.priest && p.hp > 0 && distance(p, game.camp) > 100);
+    return [{ ...game.camp, color: game.map.altar ? '#d2ade8' : '#ffc879', label: game.map.altar ? '主营地 · 祭坛' : '主营地' },
+      ...game.map.refugees.map(p => {
+        const peril = threats.refugeePeril(game, p);
+        const note = peril || (p.cell === target ? '招募队前往' : '');
+        return { ...p, color: peril ? '#ed9680' : p.cell === target ? '#bce7aa' : '#e3cb8f', label: note ? `难民营 · ${note}` : '难民营' };
+      }),
+      ...(guide ? [{ x: guide.x, y: guide.y, color: '#9fe2bf', label: target === null ? '招募队返程' : '招募队' }] : []),
+      ...game.map.nests.map(p => ({ ...p, color: p.hp > 0 ? '#e38883' : '#81716a', label: '巢穴 ' + p.id })),
+      ...game.satelliteNests.map(p => ({ ...p, color: ['#9fb17b', '#d1b878', '#db8f9d'][(p.stage || 1) - 1],
+        label: '孢囊小巢 ' + (p.stage || 1) + ' 阶' })),
+      ...game.map.materials.filter(p => !p.taken).map(p => ({ ...p, color: '#a5b9e6', label: PARTS.explore })),
+      ...(game.mountSite ? [{ ...game.mountSite, color: '#e8ae70', label: '黑马' }] : []),
+      ...(game.bank?.site ? [{ ...game.bank.site, color: '#d4a1df', label: BANK_SITE.name }] : []),
+      ...(game.merchantSite ? [{ ...game.merchantSite, color: '#d4a1df', label: '富商' }] : [])].filter(p => game.exploration.has(p));
+  }
+
+  const exploredBounds = new WeakMap();
+
+  // World-space rectangle that frames everything explored so far (cached until exploration grows).
+  function exploredArea(game) {
+    const cached = exploredBounds.get(game.exploration);
+    if (cached && cached.count === game.exploration.count) return cached;
+    let top = Infinity, bottom = -Infinity, left = Infinity, right = -Infinity;
+    for (const [row, a, b] of game.exploration.revealedRuns()) {
+      top = Math.min(top, row); bottom = Math.max(bottom, row);
+      left = Math.min(left, a); right = Math.max(right, b);
+    }
+    const area = Number.isFinite(top) ? { count: game.exploration.count, x0: left * SIZE, x1: right * SIZE, y0: top * SIZE, y1: (bottom + 1) * SIZE }
+      : { count: game.exploration.count, x0: 0, x1: WIDTH, y0: 0, y1: game.map.rows * SIZE };
+    exploredBounds.set(game.exploration, area);
+    return area;
+  }
+
+  function fitMap(game, frame, zoom = false) {
+    const fullHeight = game.map.rows * SIZE;
+    let x0 = 0, y0 = 0, w = WIDTH, h = fullHeight;
+    if (zoom) {
+      const area = exploredArea(game), pad = 3 * SIZE;
+      const minW = 30 * SIZE, minH = minW * frame.h / frame.w;
+      const cx = (area.x0 + area.x1) / 2, cy = (area.y0 + area.y1) / 2;
+      w = Math.min(WIDTH, Math.max(minW, area.x1 - area.x0 + pad * 2));
+      h = Math.min(fullHeight, Math.max(minH, area.y1 - area.y0 + pad * 2));
+      // match the frame's aspect so the zoomed map fills the panel
+      if (w / h < frame.w / frame.h) w = Math.min(WIDTH, h * frame.w / frame.h);
+      else h = Math.min(fullHeight, w * frame.h / frame.w);
+      x0 = clamp(cx - w / 2, 0, WIDTH - w); y0 = clamp(cy - h / 2, 0, fullHeight - h);
+    }
+    const scale = Math.min(frame.w / w, frame.h / h);
+    return { x: frame.x + (frame.w - w * scale) / 2 - x0 * scale, y: frame.y + (frame.h - h * scale) / 2 - y0 * scale, scale,
+      w: WIDTH * scale, h: fullHeight * scale,
+      clip: { x: frame.x + (frame.w - w * scale) / 2, y: frame.y + (frame.h - h * scale) / 2, w: w * scale, h: h * scale } };
+  }
+
+  function mapPoint(p, fit) { return { x: fit.x + p.x * fit.scale, y: fit.y + p.y * fit.scale }; }
+
+  function raidBearings(game, warning) {
+    return [...new Set(warning.fronts.map(nest => {
+      const angle = Math.atan2(nest.y - game.camp.y, nest.x - game.camp.x);
+      return (Math.round(angle * 4 / Math.PI) + 8) % 8;
+    }))];
+  }
+
+  function raidCaption(game, warning, bearings) {
+    const phase = warning.phase === 'blood' ? '血月' : '夜袭';
+    return phase + (game.night ? '来袭' : '预警') + ' · ' + (bearings.map(i => BEARINGS[i]).join(' / ') || '主巢沉寂');
+  }
+
+  function raidArrow(c, fit, bearing, color, size) {
+    const angle = bearing * Math.PI / 4;
+    const dx = Math.cos(angle), dy = Math.sin(angle);
+    const box = fit.clip;
+    const x = box.x + box.w / 2 + Math.round(dx) * (box.w / 2 - size * 1.2);
+    const y = box.y + box.h / 2 + Math.round(dy) * (box.h / 2 - size * 1.2);
+    c.save(); c.translate(x, y); c.rotate(angle);
+    c.beginPath(); c.moveTo(-size, 0); c.lineTo(size * 0.6, -size * 0.66);
+    c.lineTo(size * 0.6, size * 0.66); c.closePath();
+    c.fillStyle = color; c.fill(); c.lineWidth = 1.75; c.strokeStyle = '#362321'; c.stroke();
+    c.restore();
+  }
+
+  function drawMap(game, frame, large, warning) {
+    const c = game.ctx;
+    const fit = fitMap(game, frame, large);
+    const { x, y, w, h, scale } = fit;
+    panel(c, frame.x - 2, frame.y - 2, frame.w + 4, frame.h + 4, '#192521');
+    c.save();
+    c.beginPath(); c.rect(fit.clip.x, fit.clip.y, fit.clip.w, fit.clip.h); c.clip();
+    art.rect(c, x, y, w, h, '#18231e');
+    // parchment-like terrain: explored land lighter, with a darker rim
+    for (const [row, a, b] of game.exploration.revealedRuns()) {
+      art.rect(c, x + a * SIZE * scale - 1, y + row * SIZE * scale - 1, (b - a) * SIZE * scale + 2.5, SIZE * scale + 2.5, '#2e4436');
+    }
+    for (const [row, a, b] of game.exploration.revealedRuns()) {
+      art.rect(c, x + a * SIZE * scale, y + row * SIZE * scale, (b - a) * SIZE * scale + 0.5, SIZE * scale + 0.5, '#46684f');
+    }
+    const grid = large ? 10 * SIZE * scale : w / 8;
+    for (let gx = x + grid; gx < x + w; gx += grid) art.rect(c, gx, y, 1, h, '#b3c3881a');
+    for (let gy = y + grid; gy < y + h; gy += grid) art.rect(c, x, gy, w, 1, '#b3c3881a');
+    if (large) {
+      const camp = mapPoint(game.camp, fit), half = game.territory * scale;
+      c.strokeStyle = '#e7c88f88'; c.lineWidth = 1;
+      c.strokeRect(Math.round(camp.x - half) + 0.5, Math.round(camp.y - half) + 0.5, Math.round(half * 2), Math.round(half * 2));
+    }
+    const dot = large ? 8 : 4;
+    const labels = [];
+    const sites = knownSites(game);
+    for (const site of sites) {
+      const p = mapPoint(site, fit);
+      if (site.id && site.footprint && site.hp > 0) {
+        const size = threats.radius(site);
+        art.ellipse(c, p.x, p.y, size * scale, size * scale, '#b86c7d24', '#dc8c7b82');
+      }
+      art.rect(c, p.x - dot / 2 - 1, p.y - dot / 2 - 1, dot + 2, dot + 2, '#0d1411');
+      art.rect(c, p.x - dot / 2, p.y - dot / 2, dot, dot, site.color);
+      if (!large) continue;
+      // greedy label placement: try below, above, right, left; skip if every slot collides
+      const width = site.label.length * 12 + 8;
+      const slots = [[0, 14], [0, -14], [width / 2 + 8, 0], [-width / 2 - 8, 0]];
+      for (const [dx, dy] of slots) {
+        const box = { x: p.x + dx - width / 2, y: p.y + dy - 8, w: width, h: 16 };
+        if (labels.some(o => box.x < o.x + o.w && o.x < box.x + box.w && box.y < o.y + o.h && o.y < box.y + box.h)) continue;
+        labels.push(box);
+        art.rect(c, box.x, box.y + 1, box.w, box.h - 2, '#0f1712b8');
+        game.text(site.label, p.x + dx, p.y + dy, 12, TEXT, 'center');
+        break;
+      }
+    }
+    if (game.tracked && game.exploration.has(game.tracked)) {
+      const p = mapPoint(game.tracked, fit);
+      art.ellipse(c, p.x, p.y, dot, dot, null, GOLD);
+    }
+    if (game.nightPost) {
+      const at = mapPoint(game.nightPost, fit);
+      art.ellipse(c, at.x, at.y, dot, dot, null, '#9ed8ff');
+    }
+    for (const alert of game.wallAlerts.values()) {
+      if (!game.exploration.has(alert)) continue;
+      const at = mapPoint(alert, fit), color = alert.kind === 'breach' ? '#ff8c77' : '#f5bf65';
+      art.rect(c, at.x - dot / 2, at.y - dot / 2, dot, dot, color);
+      if (large) game.text(alert.kind === 'breach' ? '破口' : '告急', at.x, at.y - 11, 11, color, 'center');
+    }
+    const me = mapPoint(game.player, fit);
+    art.rect(c, me.x - 3, me.y - 3, 7, 7, '#1b140c');
+    art.rect(c, me.x - 2, me.y - 2, 5, 5, '#fff2be');
+    c.restore();
+    if (warning) for (const bearing of raidBearings(game, warning)) {
+      raidArrow(c, fit, bearing, warning.phase === 'blood' ? PERIOD.blood : '#ffc37d', large ? 12 : 6);
+    }
+  }
+
+  function guidance(game) {
+    if (game.dragon) return game.dragon.arrival ? '飞龙将在 ' + Math.ceil(game.dragon.arrival) + ' 秒后抵达 · 居民集结 ' + game.boarded.length + '/' + game.residents.length : '飞龙已降落 · 居民集结 ' + game.boarded.length + '/' + game.residents.length;
+    if (game.map.altar) return '祭坛已就绪 · 回主营地按 F 召唤飞龙 · X 提前集结';
+    if (game.bankPending) return '富商已回营 · 打开工坊栏给银行选址';
+    if (!game.workshops.has('archer')) return '在篝火旁按 F，选择猎弓工坊的地块';
+    if (game.exploreCargo) return '把' + PARTS.explore + '带回营地，按 F 交付';
+    if (!game.residents.some(p => p.role === 'archer') && !game.workshops.get('archer').tools) return '靠近猎弓工坊按 F 打开人员面板，购置猎弓';
+    if (!game.residents.length) return '探索附近的难民营，花 3 金币招募并护送回营';
+    if (!game.hasMount && game.mountSite) return game.exploration.has(game.mountSite) ?
+      '地图已标出黑马 · 靠近后按 F 上马' : '沿难民营的方向探索，可在野外找到坐骑';
+    if (!game.residents.some(p => p.role === 'builder')) return '在营地的工坊页修建木匠棚，让居民领取木槌';
+    return '升级营地、发展经济，集齐召唤祭坛的四个部件';
+  }
+
+  function meter(c, x, y, w, amount, max, tint) {
+    art.rect(c, x - 1, y - 1, w + 2, 8, '#0d1210');
+    art.rect(c, x, y, w, 6, '#36402f');
+    art.rect(c, x, y + 4, w, 2, '#2a3226');
+    const fill = amount > 0 ? Math.max(1, Math.round(w * Math.min(1, amount / max))) : 0;
+    if (fill) {
+      art.rect(c, x, y, fill, 6, tint);
+      art.rect(c, x, y, fill, 2, '#ffffff40');
+      art.rect(c, x, y + 4, fill, 2, '#00000030');
+    }
+    for (let i = 1; i < 4; i++) art.rect(c, x + Math.round(w * i / 4), y, 1, 6, '#0d121080');
+  }
+
+  // Small sun / moon / blood-moon glyph for the day clock.
+  function phaseGlyph(c, game, x, y) {
+    if (game.phase === 'day') {
+      const dusk = game.phaseLeft < 55;
+      const core = dusk ? '#f39a5b' : '#f6d27c', ray = dusk ? '#c8693e' : '#d9a64f';
+      art.rect(c, x + 3, y + 3, 10, 10, core);
+      art.rect(c, x + 5, y + 1, 6, 14, core);
+      art.rect(c, x + 1, y + 5, 14, 6, core);
+      art.rect(c, x + 5, y + 4, 3, 2, '#fff3c4');
+      for (const [dx, dy] of [[7, -3], [7, 17], [-3, 7], [17, 7]]) art.rect(c, x + dx, y + dy, 2, 2, ray);
+    } else {
+      const tint = game.phase === 'blood' ? ['#ff8a76', '#c2414b'] : ['#e7e2f5', '#9aa6cc'];
+      art.rect(c, x + 4, y + 1, 8, 14, tint[0]);
+      art.rect(c, x + 2, y + 3, 12, 10, tint[0]);
+      art.rect(c, x + 7, y + 1, 7, 10, '#1d291f');
+      art.rect(c, x + 9, y + 3, 6, 8, '#1d291f');
+      art.rect(c, x + 3, y + 10, 4, 3, tint[1]);
+    }
+  }
+
+  function purse(game, x, y) {
+    art.coinPouch(game.ctx, x, y, game.coins);
+    game.text(String(game.coins), x + 56, y + 20, 22, GOLD, 'left', '800');
+    game.text('金币', x + 56, y + 41, 10, MUTE);
+  }
+
+  function sidebar(game) {
+    const bounds = sidebarBounds(game);
+    if (!bounds) return;
+    const { x, y, w, h } = bounds;
+    panel(game.ctx, x, y, w, h, '#1a281ff4');
+    const target = game.buildMode?.startsWith('promote:') ? '居民' : '地块';
+    const hint = game.buildMode ? (game.touchMode ? '轻触' : '右键确认') + target : game.touchMode ? '点选项目' : '点击项目或按数字键';
+    game.text(hint, x + w / 2, y + h - 15, 12, TEXT, 'center');
+  }
+
+  function clockText(value) {
+    const time = Math.max(0, Math.ceil(value));
+    return Math.floor(time / 60) + ':' + String(time % 60).padStart(2, '0');
+  }
+
+  function partList(game) {
+    const c = game.ctx;
+    const cards = {
+      craft: ['建筑', '三级营地，安排两名建筑师打造。', game.foundation
+        ? '打造进度 ' + Math.floor(100 * game.foundation.work / FOUNDATION_WORK) + '%' : '在升阶侧栏安排打造'],
+      battle: ['战斗', '击败魔窟首领后拾取掉落。', game.loot.some(item => item.kind === 'battle')
+        ? '已掉落，前往拾取' : '掉落保底 ' + game.bossWins + ' / ' + BOSS_DROP_LIMIT + ' 场'],
+      patron: ['营救', '护送富商回营，给银行选址后存款。', game.bank
+        ? '累计利息 ' + Math.min(BANK_GOAL, game.bank.interest) + ' / ' + BANK_GOAL + ' 金'
+        : game.bankPending ? '富商已回营 · 在工坊栏给银行选址'
+          : '富商现身条件　转职居民 ' + Math.min(MERCHANT_WORKERS, game.professionCount) + ' / ' + MERCHANT_WORKERS],
+      explore: ['探索', '交付后扩展探索范围，解锁夜袭预警。', game.exploreCargo ? '携带中，回营后按 F 交付' : '前往野外遗迹寻找古符']
+    };
+    heading(game, '祭坛部件  ' + game.materialCount + ' / 4', 181, 136);
+    Object.entries(PARTS).forEach(([key, name], i) => {
+      const x = 180 + i % 2 * 307, y = 180 + Math.floor(i / 2) * 143;
+      const [route, source, progress] = cards[key];
+      const acquired = game.parts[key];
+      panel(c, x, y, 296, 125, '#26352b', acquired ? '#b6925f' : BORDER);
+      art.icon(c, PART_ICONS[key], x + 16, y + 22, 2.6);
+      game.text(name, x + 54, y + 28, 19, TEXT, 'left', '800');
+      game.text(route, x + 272, y + 28, 12, GOLD, 'right');
+      game.text(source, x + 17, y + 67, 13, TEXT);
+      game.text(acquired ? (key === 'explore' ? '已收集 · 夜袭方位预警生效' : '已收集') : progress, x + 17, y + 98, 13, acquired ? GOLD : MUTE);
+    });
+  }
+
+  function hud(game, preview, interaction) {
+    const c = game.ctx;
+    panel(c, 12, 10, 760, 85, '#1d291feb');
+    art.pixelText(c, '长夜归途', 24, 34, { size: 11, scale: 2, weight: 900,
+      ramp: ['#fff0c8', '#f1c77f', '#cf9450'], outline: '#130c07', shadow: '#00000080' });
+    game.text('第 ' + game.chapter + ' / ' + MAX_CHAPTER + ' 章 · 第 ' + game.day + ' 日', 26, 69, 12, MUTE);
+    art.rect(c, 176, 18, 1, 66, '#5d4d37');
+    phaseGlyph(c, game, 186, 25);
+    game.text(PHASES[game.phase] + '  ' + clockText(game.phaseLeft), 206, 33, 17, PERIOD[game.phase], 'left', '800');
+    game.text('居民 ' + game.residents.length + ' · ' + (threats.tier(game.day) ? '怪物强化 ' + threats.tier(game.day) : '城墙 ' + game.walls.size), 182, 68, 12, MUTE);
+    const healing = game.nearCamp && game.player.hp < game.player.maxHp;
+    game.text(healing ? '国王 · 营地回血中' : '国王 · 复活 ' + game.reviveCost + ' 金', 334, 28, 11, healing ? '#afd398' : TEXT);
+    meter(c, 334, 40, 122, game.player.hp, game.player.maxHp, healing ? '#afd398' : '#dfa289');
+    game.text(CAMP_NAMES[game.camp.level] + ' · ' + game.camp.level + ' 级', 334, 61, 11, TEXT);
+    meter(c, 334, 73, 122, game.camp.hp, game.camp.maxHp, '#a7bb80');
+    purse(game, 472, 16);
+    art.icon(c, 'gem', 527, 67, 1.15, ['#f1d3ff', '#b08aee', '#6b4e9d']);
+    game.text('魔晶 ' + game.tokens, 542, 73, 11, '#d6baf6');
+    game.text('祭坛部件 ' + game.materialCount + '/4  ›', 628, 32, 14, TEXT);
+    Object.keys(PARTS).forEach((key, i) => {
+      const x = 628 + i * 29;
+      art.rect(c, x, 54, 23, 24, game.parts[key] ? '#594833' : '#354437');
+      art.icon(c, PART_ICONS[key], x + 3, 57, 1.7, game.parts[key] ? undefined : ['#a7ae95', '#727f6d', '#4f5d50']);
+    });
+    panel(c, 782, 10, 163, 85, '#1a291f');
+    art.icon(c, 'map', 799, 27, 2.5);
+    game.text('地图 M', 791, 68, 12, MUTE);
+    const warning = game.raidWarning;
+    drawMap(game, { x: 854, y: 16, w: 82, h: 72 }, false, warning);
+    let message, color = TEXT;
+    if (game.raid?.stage === 'guards' && game.raid.waveWait !== null && game.raid.waveWait !== undefined && !game.raid.returning) {
+      message = (game.raid.waveIndex + 1 < expedition.WAVE_COUNT ? '下一波守军' : '主巢首领') + ' · ' + Math.ceil(game.raid.waveWait) + ' 秒';
+      color = '#f0a989';
+    } else if (game.messageTimer > 0) { message = game.message; color = GOLD; }
+    else if (preview?.problem) { message = preview.problem; color = '#f0a989'; }
+    else if (preview) {
+      message = game.nightPostAiming ? '点击地面，指定部队守位 · Esc 取消' :
+        '右键确认 · ' + orderName(game.buildMode) + (preview.cost ? ' · ' + preview.cost + ' 金' : '') +
+          (preview.crystalCost ? ' + ' + preview.crystalCost + ' 魔晶' : '');
+      color = '#b2e2a1';
+    } else if (game.buildMode) message = orderName(game.buildMode) + (game.touchMode ? ' · 轻触目标确认' : ' · 右键确认 · Esc 取消');
+    else if (game.nightPostAiming) message = game.touchMode ? '轻触地面，指定部队守位' : '点击地面，指定部队守位 · Esc 取消';
+    else if (game.raid?.final) message = (game.raid.returning ? '远征队撤回营地' : game.raid.stage === 'guards' ?
+      '守军第 ' + (game.raid.waveIndex + 1) + ' / ' + expedition.WAVE_COUNT + ' 波' : expedition.STAGES[game.raid.stage]) +
+      ' · ' + game.raid.team.filter(p => p.hp > 0).length + ' 人' + (game.raid.elapsed ? ' · ' + clockText(game.raid.elapsed) : '');
+    else if (game.canIssueNightOrders) message = game.nightPost ? (game.touchMode ? '部队将守住标记位置' : '右键调整守位 · V 恢复自动守营') :
+      (game.touchMode ? '选择守位后，部队会前往防守' : '右键地面，指定部队守位');
+    else if (interaction?.kind !== 'promote' && !game.tutorial) message = guidance(game);
+    if (message) {
+      panel(c, 222, 103, 516, 28, '#1c271edb', '#665d44');
+      game.text(message, 480, 117, 13, color, 'center');
+    }
+    if (warning) {
+      panel(c, 12, 103, 200, 28, '#392b23', '#af7957');
+      game.text(raidCaption(game, warning, raidBearings(game, warning)), 112, 117, 12, warning.phase === 'blood' ? PERIOD.blood : GOLD, 'center');
+    }
+    if (game.tracked && game.exploration.has(game.tracked) && distance(game.tracked, game.player) > 75) {
+      const at = game.screen(game.tracked);
+      const x = clamp(at.x, 25, 935), y = clamp(at.y, 156, 515);
+      art.ellipse(c, x, y, 6, 6, '#2b392e', GOLD);
+      game.text(Math.ceil(distance(game.tracked, game.player) / SIZE) + ' 格', x, y + 12, 10, GOLD, 'center');
+    }
+  }
+
+  function overlay(game) {
+    const c = game.ctx;
+    if (game.state === 'menu') {
+      if (!game.modal) {
+        titleLockup(game);
+        game.text('像素图鉴与试玩留言在页面下方', 262, 506, 11, '#7f889f', 'center');
+      } else if (game.modal === 'overwrite') {
+        dim(c, 0.55);
+        panel(c, 245, 201, 470, 255);
+        heading(game, '覆盖存档 ' + (game.overwriteSlot + 1) + '？', 480, 268, 'center');
+        game.text('这个槽位原有的战役进度将被替换。', 480, 323, 16, TEXT, 'center');
+      } else {
+        dim(c, 0.5);
+        panel(c, 151, 126, 672, 361);
+        heading(game, '战役存档', 181, 165);
+        game.saveSlots.forEach((save, slot) => {
+          const x = 175 + slot * 209, mid = x + 97;
+          panel(c, x, 211, 194, 234, save ? '#26332a' : '#1d2822', save ? '#9c7d52' : BORDER);
+          art.icon(c, save ? (save.state === 'won' ? 'altar' : 'fire') : 'fire', mid - 40, 226, 1.6,
+            save ? undefined : ['#a7ae95', '#727f6d', '#4f5d50']);
+          game.text('存档 ' + (slot + 1), mid - 16, 240, 18, save ? GOLD : MUTE, 'left', '800');
+          game.text(save ? `第 ${save.chapter} 章 · 第 ${save.day} 日` : '空槽位', mid, 274, 15, TEXT, 'center');
+          const phase = save && (save.state === 'won' ? '已通关' : save.state === 'safe' ? '安全营地' : PHASES[save.phase]);
+          if (phase) game.text(phase, mid, 298, 12, save.state === 'won' ? GOLD : MUTE, 'center');
+        });
+        game.text('存档保存在当前浏览器。按 1–3 也可打开对应槽位。', 480, 468, 13, MUTE, 'center');
+      }
+      return;
+    }
+    c.fillStyle = '#101b17cd'; c.fillRect(0, 0, 960, 600);
+    if (game.tutorial?.completed) {
+      panel(c, 237, 166, 486, 317);
+      heading(game, '已掌握出征要领', 480, 249, 'center');
+      game.text('返回主菜单，选择一个存档位开启正式战役。', 480, 313, 16, TEXT, 'center');
+      return;
+    }
+    if (game.state === 'lost' || game.state === 'won') {
+      panel(c, 237, 166, 486, 317);
+      heading(game, game.state === 'won' ? '最后一班飞龙已启程' : '出征失败', 480, 249, 'center');
+      game.text(game.state === 'won' ? '战役结束 · 安全营地已接纳 ' + game.safe.length + ' 人' : game.lostReason, 480, 313, 16, TEXT, 'center');
+      return;
+    }
+    panel(c, 151, 99, 672, 429);
+    if (game.state === 'safe') {
+      heading(game, '安全营地', 181, 140);
+      game.text(game.retrying ? '选择同行居民，再次出征' : '本轮撤出 ' + game.rescued + ' 人 · 选择下一轮同行者', 182, 177, 14, MUTE);
+    } else if (game.modal === 'map') {
+      heading(game, '荒野地图', 179, 131);
+      const warning = game.raidWarning;
+      if (warning) game.text(raidCaption(game, warning, raidBearings(game, warning)), 489, 133, 15, warning.phase === 'blood' ? PERIOD.blood : GOLD, 'center');
+      drawMap(game, MAP_FRAME, true, warning);
+      game.text('已探索 ' + Math.floor(100 * game.exploration.count / (COLS * game.map.rows)) + '% · 点击已发现的地点追踪', 480, 506, 13, MUTE, 'center');
+    } else if (game.modal === 'personnel') {
+      drawPersonnel(game);
+    } else if (game.modal === 'bank') {
+      heading(game, '商人银行', 181, 137);
+      game.text('存款 ' + game.bank.balance + ' 金 · 累计利息 ' + game.bank.interest + ' / ' + BANK_GOAL, 480, 234, 22, TEXT, 'center');
+      game.text('清晨返还利息，累计达标后取得' + PARTS.patron, 480, 282, 15, MUTE, 'center');
+    } else if (game.modal === 'monastery') {
+      const order = recruitment.board(game);
+      if (!order) return;
+      const group = order.trip;
+      const status = group ? group.target !== null ? (group.escort ? '护送队正在接人' : '牧师正在前往难民营') : '招募队正在回营' :
+        !order.enabled ? '自动招募已暂停' : game.night || game.defending ? '守营中 · 白昼出发' : order.fund < REFUGEE_COST ? '等待预存金币' :
+          order.day === game.day && order.count >= recruitment.limit(game) ? '今日名额已用完' : '等待空闲牧师与安全路线';
+      heading(game, '修道院', 181, 137);
+      game.text(`招募金 ${order.fund} · 钱袋 ${game.coins} · 圣印库存 ${game.workshops.get('priest').tools}`, 480, 204, 19, TEXT, 'center');
+      game.text(`${status} · 今日已招 ${order.day === game.day ? order.count : 0} 人`, 480, 248, 16, GOLD, 'center');
+      game.text(`每人 ${REFUGEE_COST} 金，白昼只前往已发现且有安全路线的难民营。`, 480, 277, 13, MUTE, 'center');
+      game.text('四级营地有空闲战士时可随队护送，每日最多招募 4 人。', 480, 477, 13, MUTE, 'center');
+    } else if (game.modal === 'maintenance') {
+      heading(game, '木匠棚工程预存', 181, 137);
+      game.text('可用工程金 ' + game.maintenanceFund + ' · 钱袋 ' + game.coins, 480, 222, 22, TEXT, 'center');
+      game.text('白昼空闲时先修墙，高级建筑师也能升阶墙体和营门', 480, 272, 14, MUTE, 'center');
+    } else if (game.modal === 'wallRelocation') {
+      const { moves, reused, upgrades } = game.wallRelocation;
+      heading(game, '迁墙到最新边界', 181, 137);
+      game.text(moves.length || reused.length ? `迁移 ${moves.length} 段 · 回用 ${reused.length} 段 · 升级 ${upgrades.size} 段` :
+        game.camp.level === 0 ? '升到一级营地后可以迁墙' : '当前没有可迁移或回用的墙段', 480, 224, 21, TEXT, 'center');
+      game.text('墙段优先填补新边界的空位，富余材料用于升级边界墙。', 480, 282, 15, MUTE, 'center');
+      game.text('完工的普通墙段保留等级与耐久。营门和弓塔属于独立工事。', 480, 315, 14, MUTE, 'center');
+    } else if (game.modal === 'parts') {
+      partList(game);
+    } else if (game.modal === 'magic') {
+      const key = game.selectedSpell, spell = SPELLS[key], rank = game.spellRank(key);
+      const current = spell.ranks[Math.max(0, rank - 1)], next = rank && spell.ranks[rank];
+      const [description, effects] = SPELL_DETAILS[key](current);
+      heading(game, '法杖与法术', 181, 137);
+      art.icon(c, 'gem', 620, 128, 1.5);
+      game.text(`魔晶 ${game.tokens}`, 645, 137, 16, TEXT);
+      game.text(spell.name, 448, 194, 24, spell.color, 'left', '800');
+      game.text(description, 448, 228, 14, TEXT);
+      game.text(effects, 448, 253, 13, TEXT);
+      game.text(`冷却 ${current.recovery} 秒`, 448, 277, 13, MUTE);
+      if (next) game.text(`下阶 · ${SPELL_DETAILS[key](next)[1]}`, 448, 294, 12, GOLD);
+      game.text(`法杖普攻 ${game.staffDamage} · 射击间隔 ${game.staffInterval} 秒`, 448, 430, 13, TEXT);
+      game.text(game.parts.explore ? '在篝火旁研习法术，白昼可为 Q、E 更换装备。' : '将引龙古符带回营地，解锁法术与牧师。', 480, 505, 13, MUTE, 'center');
+    } else if (game.modal === 'specialty') {
+      const person = game.specialtyTarget;
+      heading(game, person?.role === 'priest' ? '牧师分支转职' : '选择专精', 181, 137);
+      if (person) {
+        const balance = person.role === 'priest' ? ' · 魔晶 ' + game.tokens : '';
+        game.text(residentIdentity(person) + ' · ' + residentName(person) + balance, 480, 184, 17, TEXT, 'center');
+      }
+      game.specialtiesFor(person).forEach((key, i) => {
+        game.text(SPECIALTIES[key].detail, 337 + i * 285, 320, 13, MUTE, 'center');
+      });
+    } else if (game.modal === 'pause') {
+      heading(game, game.tutorial ? '教学已暂停' : '战役已暂停', 480, 178, 'center');
+      game.text(game.tutorial ? '练习进度独立于战役存档' :
+        '存档 ' + (game.saveSlot + 1) + ' · 第 ' + game.chapter + ' 章 · 第 ' + game.day + ' 日 · ' + PHASES[game.phase], 480, 211, 13, MUTE, 'center');
+    } else {
+      const name = '组织巢穴远征';
+      heading(game, name, 181, 136);
+    }
+    if (game.messageTimer > 0) game.text(game.message, 480, 553, 13, GOLD, 'center');
+  }
+
+  function tutorialGuide(game) {
+    const training = game.tutorial;
+    const { lessons } = root.LongNightTutorial;
+    const lesson = lessons[training.step];
+    const lines = training.done ? lesson.result || ['本课已完成，可以进入下一课。'] : lesson.hint(game, training);
+    panel(game.ctx, 18, 126, 924, 76, '#202e27');
+    game.text(`教学 ${training.step + 1}/${lessons.length} · ${lesson.title}`, 32, 144, 16, GOLD, 'left', '800');
+    lines.forEach((line, index) => game.text(line, 32, 168 + 19 * index, 14, TEXT));
+  }
+
+  function draw(game) {
+    const c = game.ctx, v = game.view;
+    c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = INK; c.fillRect(0, 0, game.canvas.width, game.canvas.height);
+    c.setTransform(v.scale, 0, 0, v.scale, v.ox, v.oy);
+    c.imageSmoothingEnabled = false;
+    c.save(); c.beginPath(); c.rect(0, 0, 960, 600); c.clip();
+    const interaction = game.state === 'playing' && !game.modal ? game.interaction() : null;
+    const aiming = game.state === 'playing' && !game.modal && !game.touchMode && game.pointer.hover && game.worldInputAt(game.pointer.x, game.pointer.y);
+    let preview = null;
+    if (aiming && game.buildMode) {
+      const role = game.buildMode.startsWith('promote:') ? game.buildMode.slice(8) : null;
+      const point = game.worldPoint(game.pointer.x, game.pointer.y, role ? 18 : 0);
+      preview = role ? game.inspectPromotion(role, point) : game.inspectPlacement(game.buildMode, point);
+    } else if (aiming && game.nightPostAiming) preview = game.inspectNightPost(game.worldPoint(game.pointer.x, game.pointer.y));
+    if (game.state === 'menu') titleScene(game);
+    else world(game, aiming, preview, interaction);
+    if (game.state === 'playing') { hud(game, preview, interaction); if (!game.modal) sidebar(game); }
+    if (game.touchMode && game.state === 'playing' && !game.modal) game.drawTouch(!game.sidePanel && !game.nightPostAiming && !game.spellAiming);
+    if (game.tutorial && game.state === 'playing' && !game.modal && !game.sidePanel) tutorialGuide(game);
+    if (game.modal || game.state !== 'playing') overlay(game);
+    for (const b of buttons(game, interaction)) renderButton(game, b);
+    c.restore();
+  }
+
+  root.LastStandRealmView = { draw, buttons, sidebarBounds };
+})(globalThis);

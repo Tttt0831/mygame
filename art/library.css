@@ -1,0 +1,44 @@
+:root {
+  color-scheme: dark;
+  background: #141d18;
+  color: #ede3cc;
+  font: 16px/1.6 system-ui, "Microsoft YaHei", sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: inherit; }
+.shell { width: min(1120px, calc(100% - 40px)); margin-inline: auto; }
+.header { background: #1d2a22; border-bottom: 1px solid #66553e; }
+.brand { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding-top: 30px; }
+.game-link { color: #c4a776; text-decoration: none; font: 700 1.05rem Georgia, serif; }
+h1 { color: #f1dab3; font-size: clamp(2.3rem, 6vw, 4rem); line-height: 1.2; margin: .25rem 0 1rem; }
+.back, select { border: 1px solid #806b4d; border-radius: 2px; background: #2c3b2d; }
+.back { padding: .4rem .8rem; text-decoration: none; white-space: nowrap; }
+nav { display: flex; flex-wrap: wrap; padding-block: .7rem; gap: .3rem 1.2rem; }
+nav a { color: #c9c6ae; text-decoration: none; }
+nav a:hover, .back:hover { color: #ffd39b; }
+.toolbar { display: flex; flex-wrap: wrap; gap: .75rem 1.4rem; align-items: center; padding: 1.5rem 0 .25rem; color: #d8cfb7; }
+select { padding: .3rem .45rem; margin-left: .35rem; font: inherit; color: #f1dec0; }
+input { margin: 0 .3rem 0 0; accent-color: #d2a969; }
+.motion { display: inline-flex; align-items: center; min-height: 40px; }
+section { padding-block: 1.35rem; }
+section header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; column-gap: 1rem; margin-bottom: .7rem; border-bottom: 1px solid #4d4c39; }
+h2 { font-size: 1.35rem; margin: 0 0 .45rem; }
+.source { color: #aac29d; font-size: .85rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); gap: .65rem; }
+.card { margin: 0; background: #243026; border: 1px solid #4c5542; }
+canvas { display: block; width: 100%; background: #344b3c; image-rendering: pixelated; }
+.preview { display: block; width: 100%; border: 0; padding: 0; background: transparent; cursor: zoom-in; }
+.preview:hover canvas { box-shadow: inset 0 0 0 2px #bd9d68; }
+figcaption { text-align: center; padding: .35rem .25rem; color: #efd9b4; }
+main { padding-bottom: 2rem; }
+dialog { width: min(516px, calc(100% - 24px)); padding: 16px; border: 1px solid #806b4d; background: #243026; color: #efd9b4; }
+dialog::backdrop { background: #111915d9; }
+.detail-bar { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: .7rem; gap: .5rem; }
+.detail-bar button { color: inherit; cursor: pointer; font: inherit; }
+#detail-source { display: inline-block; margin-top: .65rem; }
+:focus-visible { outline: 2px solid #ffca73; outline-offset: 3px; }
+@media (max-width: 420px) {
+  .shell { width: calc(100% - 24px); }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
