@@ -281,6 +281,7 @@
         })
         : [action(500, 213, '法杖与法术', 'staff', '', () => game.openModal('magic'))]),
       ...(interaction ? [action(720, 226, interaction.label, 'hand', 'F', () => game.interact(), true)] : []),
+      ...(game.buildMode === 'field' ? [button(583, 455, 126, 36, '取消选址', () => game.cancelBuildMode())] : []),
       ...sidebarButtons(game), ...training];
   }
 

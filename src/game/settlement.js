@@ -24,6 +24,10 @@
   class Settlement extends root.LongNightSimulation {
     get territory() { return TERRITORY[this.camp.level]; }
 
+    get farmPlotShortage() {
+      return this.residents.filter(p => p.role === 'farmer' && p.hp > 0 && p.arrived).length - this.farms.size;
+    }
+
     inTerritory(point, margin = 0) {
       return Math.max(Math.abs(point.x - this.camp.x), Math.abs(point.y - this.camp.y)) <= this.territory + margin;
     }
@@ -107,6 +111,11 @@
       return rule && this.camp.level >= rule.level && !(farm.buildLeft > 0) && !this.planAt(farm.cell);
     }
 
+    farmAt(tile) {
+      if (!this.farmTiles.has(tile)) return;
+      return [...this.farms.values()].find(farm => this.square(farm.cell, FARM_SIZE).includes(tile));
+    }
+
     canUpgradeTower(tower, tile) {
       const rule = TOWER_RANKS[(tower.rank || 1) + 1];
       return rule && this.camp.level >= rule.level && !this.planAt(tile);
@@ -132,10 +141,7 @@
       const invalid = problem => ({ i, problem });
       if (i < 0 || i >= this.nav.length) return invalid('地块超出地图边界');
       if (kind === 'clear' || kind === 'stone') i = this.walls.get(i)?.gateId ?? i;
-      if (kind === 'farm') {
-        const selected = [...this.farms.values()].find(p => this.square(p.cell, FARM_SIZE).includes(i));
-        if (selected) i = selected.cell;
-      }
+      if (kind === 'farm') i = this.farmAt(i)?.cell ?? i;
       // workshops, the monastery and the bank go to their fixed spot whatever was clicked
       if (workshop || kind === 'bank') {
         const site = this.buildingSite(kind);
@@ -300,9 +306,11 @@
 
     layField(i) {
       this.coins -= PLANS.field.price;
-      const farm = { ...center(i), cell: i, owner: null, rank: 1, buildLeft: 6, work: 0 };
+      const tiles = this.square(i, FARM_SIZE);
+      const clearedBrush = tiles.filter(tile => this.map.brush.delete(tile));
+      const farm = { ...center(i), cell: i, owner: null, rank: 1, buildLeft: 6, work: 0, clearedBrush };
       this.farms.set(i, farm);
-      for (const tile of this.square(i, FARM_SIZE)) { this.farmTiles.add(tile); this.map.brush.delete(tile); }
+      for (const tile of tiles) this.farmTiles.add(tile);
       this.notice('已划出农舍地块 · 空闲农夫会来搭建');
       return farm;
     }
@@ -391,9 +399,21 @@
 
     cancelPlan(point) {
       const i = cell(point.x, point.y), job = this.planAt(this.walls.get(i)?.gateId ?? i);
-      if (!job) return;
-      this.refundPlan(job);
-      this.plans.delete(job.cell);
+      if (job) {
+        this.refundPlan(job);
+        this.plans.delete(job.cell);
+        if (job.kind === 'farm') this.notice('已取消农舍升级并退还金币');
+        return;
+      }
+      const farm = this.farmAt(i);
+      if (!(farm?.buildLeft > 0)) return;
+      this.farms.delete(farm.cell);
+      for (const tile of this.square(farm.cell, FARM_SIZE)) this.farmTiles.delete(tile);
+      for (const tile of farm.clearedBrush || []) this.map.brush.add(tile);
+      const farmer = this.residents.find(person => person.id === farm.owner);
+      if (farmer) farmer.farmSearchAt = 0;
+      this.farmPlotAsked = Math.max(0, this.farmPlotShortage);
+      this.notice('已取消农舍施工');
     }
 
     selectWorkshop(kind) {
@@ -734,6 +754,7 @@
       if (farm.buildLeft > 0) {
         this.animateWork(person, 'build');
         farm.buildLeft = Math.max(0, farm.buildLeft - dt);
+        if (!farm.buildLeft) delete farm.clearedBrush;
         return;
       }
       this.animateWork(person, 'farm');

@@ -482,7 +482,8 @@
       const material = this.map.materials.find(m => !m.taken && distance(p, m) < 64);
       if (material) return { kind: 'material', site: material, label: '拾取' + PARTS.explore };
       const farm = closest(p, this.farms.values(), (site, d) =>
-        d < TOOL_RANGE && this.exploration.has(site) && this.canUpgradeFarm(site));
+        d < TOOL_RANGE && this.exploration.has(site) &&
+        (site.buildLeft > 0 || this.plans.get(site.cell)?.kind === 'farm' || this.canUpgradeFarm(site)));
       const farmDistance = farm ? distance(p, farm) : Infinity;
       const tower = closest(p, this.towers.values(), (site, d) =>
         d < TOOL_RANGE && this.exploration.has(site) && this.canUpgradeTower(site, cell(site.x, site.y)));
@@ -499,6 +500,8 @@
       const bankDistance = this.bank && distance(p, this.bank.site || this.camp);
       if (this.nearBank && bankDistance < Math.min(shopDistance, promotionDistance, farmDistance, towerDistance)) return { kind: 'bank', label: '商人银行' };
       if (farm && farmDistance < Math.min(shopDistance, promotionDistance, towerDistance)) {
+        if (farm.buildLeft > 0) return { kind: 'cancelFarm', site: farm, label: '取消农舍施工' };
+        if (this.plans.get(farm.cell)?.kind === 'farm') return { kind: 'cancelFarm', site: farm, label: '取消农舍升级' };
         const rank = farm.rank + 1;
         const { price } = FARM_UPGRADES[rank];
         return { kind: 'farm', site: farm, cost: price, label: '农舍升 ' + rank + ' 级 · ' + price + ' 金' };
@@ -544,6 +547,7 @@
         case 'maintenance': return this.openMaintenance();
         case 'monastery': return this.openMonastery();
         case 'farm': return this.plan('farm', action.site);
+        case 'cancelFarm': return this.cancelPlan(action.site);
         case 'tower': return this.plan('tower', action.site);
         case 'priestUpgrade': return this.upgradePriest(action.site);
         case 'specialize': this.specialtyTarget = action.site; return this.openModal('specialty');
@@ -738,23 +742,33 @@
       this.autoBranch();
     }
 
-    // every new farmer needs a plot: as soon as there are more farmers than farmhouses, the king is
-    // put straight into choosing a 2 x 2 plot (right-click puts it off; the next new farmer asks again)
+    cancelBuildMode() {
+      if (this.buildMode === 'field') {
+        this.farmPlotAsked = Math.max(0, this.farmPlotShortage);
+        this.farmPlotPrompt = false;
+        this.notice('已退出农舍选址 · 可从施工栏重新选择');
+      }
+      this.buildMode = null;
+      this.wallChain = null;
+    }
+
     promptFarmPlot() {
-      const farmers = this.residents.filter(p => p.role === 'farmer' && p.hp > 0 && p.arrived).length;
-      const short = farmers - this.farms.size;
+      const short = this.farmPlotShortage;
       if (short <= 0) {
         if (this.farmPlotPrompt && this.buildMode === 'field') this.buildMode = null;
         this.farmPlotPrompt = false;
         this.farmPlotAsked = 0;
         return;
       }
-      if (short <= (this.farmPlotAsked || 0)) return;
+      if (short <= this.farmPlotAsked) {
+        this.farmPlotAsked = short;
+        return;
+      }
       if (this.state !== 'playing' || this.modal || this.buildMode || this.spellAiming || this.nightPostAiming) return;
       this.farmPlotAsked = short;
       this.farmPlotPrompt = true;
       this.buildMode = 'field';
-      this.notice('新农民需要农舍 · 左键选 2×2 地址，右键稍后再选');
+      this.notice(this.touchMode ? '新农民需要农舍 · 轻触空地或点「取消选址」' : '新农民需要农舍 · 左键选 2×2 地址，右键或 Esc 退出');
     }
 
     autoBranch() {
@@ -2091,6 +2105,7 @@
       if (code === 'Escape') {
         if (this.spellAiming) this.spellAiming = null;
         else if (this.nightPostAiming) this.nightPostAiming = false;
+        else if (this.buildMode === 'field') this.cancelBuildMode();
         else if (this.sidePanel) this.setPanel(null);
         else this.openModal('pause');
       }
@@ -2148,11 +2163,7 @@
         return;
       }
       // build mode: left-click (or tap) confirms, right-click leaves the mode
-      if (this.buildMode && button === 2 && !touch) {
-        this.buildMode = null;
-        this.wallChain = null;
-        return;
-      }
+      if (this.buildMode && button === 2 && !touch) return this.cancelBuildMode();
       if (this.buildMode && button === 0 && !touch && this.shiftHeld && this.canDragPlan(this.buildMode)) {
         // walls and stone upgrades: hold Shift and click corner after corner; each click lays the
         // segment from the previous corner, and the first click is a single tile

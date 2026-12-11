@@ -896,7 +896,7 @@
         c.globalAlpha = building ? 0.52 : 1;
         art.farmhouse(c, p, farm.rank);
         c.globalAlpha = 1;
-        if (building) caption(game, p, '搭建农舍 · ' + Math.ceil(farm.buildLeft) + ' 秒', GOLD, 58);
+        if (building) caption(game, p, '搭建农舍 · ' + Math.ceil(farm.buildLeft) + ' 秒' + (game.touchMode ? '' : ' · C 取消'), GOLD, 58);
         else if (interaction?.kind === 'farm' && interaction.site === farm) caption(game, p, interaction.label, GOLD, 58);
       }, 32);
     }

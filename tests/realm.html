@@ -236,6 +236,71 @@
     farm.work = 0;
     game.fieldwork(farmer(), 48);
     check('三级农民每 48 个工作秒产出 12 金', farmer().carrying === 12);
+
+    {
+      let snapshot;
+      const farms = new LastStandRealm.Realm(document.createElement('canvas'), {
+        getItem: () => snapshot, setItem: (_, value) => { snapshot = value; }
+      });
+      farms.restart();
+      farms.camp.level = 1;
+      farms.map.ruins.clear();
+      farms.nav.invalidate();
+      farms.residents.push(farms.makeResident(farms.camp, 'farmer', undefined, true));
+      farms.promptFarmPlot();
+      farms.keyDown('Escape');
+      farms.promptFarmPlot();
+      check('Esc 退出自动农舍选址后暂不再次弹出', farms.buildMode === null && !farms.farmPlotPrompt && !farms.modal);
+      farms.buildMode = 'field';
+      const exit = LastStandRealmView.buttons(farms).find(button => button.title === '取消选址');
+      farms.pointerDown(exit.x + 4, exit.y + 4, 1, true, 0);
+      check('触屏可以用按钮退出农舍选址', farms.buildMode === null && !farms.farms.size);
+
+      const points = [];
+      for (let row = -5; row <= 5; row++) for (let col = -5; col <= 5; col++) {
+        points.push(center(farms.camp.cell + row * COLS + col));
+      }
+      const point = points.find(p => !farms.inspectField(p).problem);
+      const plot = farms.inspectField(point);
+      const corner = plot.tiles.at(-1);
+      farms.map.brush.add(corner);
+      farms.plan('field', point);
+      const pending = farms.farms.get(plot.i);
+      Object.assign(farms.residents[0], { x: pending.x, y: pending.y });
+      farms.fieldwork(farms.residents[0], 1);
+      farms.saveCheckpoint();
+      farms.resume();
+      const mouse = farms.screen(center(corner));
+      farms.pointerMove(mouse.x, mouse.y, 1, false);
+      farms.keyDown('KeyC');
+      farms.keyUp('KeyC');
+      farms.promptFarmPlot();
+      check('读档后指向农舍任意一格按 C 可撤销，恢复地块并暂不重开选址', !farms.farms.size &&
+        plot.tiles.every(tile => !farms.farmTiles.has(tile)) && farms.map.brush.has(corner) &&
+        farms.buildMode === null && !farms.inspectField(point).problem);
+
+      farms.plan('field', point);
+      const newFarm = farms.farms.get(plot.i);
+      Object.assign(farms.player, { x: newFarm.x, y: newFarm.y });
+      const cancel = LastStandRealmView.buttons(farms).find(button => button.title === '取消农舍施工');
+      farms.pointerDown(cancel.x + 4, cancel.y + 4, 2, true, 0);
+      check('靠近未完工农舍可用互动按钮取消', !farms.farms.size && !farms.farmTiles.size);
+
+      farms.plan('field', point);
+      farms.fieldwork(farms.residents[0], 6);
+      const finished = farms.farms.get(plot.i);
+      farms.coins = 65;
+      const purse = farms.coins;
+      farms.plan('farm', finished);
+      const upgrade = farms.plans.get(plot.i);
+      const paid = farms.coins;
+      farms.interact();
+      check('取消农舍升级全额退款并保留原有农舍', upgrade?.kind === 'farm' && paid < purse &&
+        farms.coins === purse && !farms.plans.size &&
+        finished.buildLeft === 0 && finished.rank === 1 && farms.farms.get(plot.i) === finished && farms.farmTiles.size === 4);
+      farms.cancelPlan(finished);
+      check('通用取消操作只针对未完工农舍或升级', farms.farms.get(plot.i) === finished);
+    }
     game.saveCheckpoint();
     const oldFarmSave = JSON.parse(saved);
     oldFarmSave.farms[0][1].size = 4;
