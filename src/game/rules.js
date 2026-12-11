@@ -3,9 +3,9 @@
 
   const ROLES = {
     resident: { name: '居民', hp: 4 },
-    archer: { name: '弓箭手', hp: 5, cost: 5, promotion: { level: 2, cost: 10 } },
-    warrior: { name: '战士', hp: 14, cost: 6, promotion: { level: 3, cost: 14, workshop: 'warrior', workshopRank: 2 } },
-    builder: { name: '建筑工人', hp: 5, cost: 4, promotion: { level: 1, cost: 8 } },
+    archer: { name: '弓箭手', hp: 5, cost: 5 },
+    warrior: { name: '战士', hp: 14, cost: 6 },
+    builder: { name: '建筑工人', hp: 5, cost: 4 },
     farmer: { name: '农民', hp: 5, cost: 4 },
     priest: { name: '牧师', hp: 9, cost: 6 }
   };
@@ -37,10 +37,15 @@
   const attackRange = (person, standardArcher = 180) => SPECIALTIES[person.specialty]?.range || (person.role === 'archer' ? standardArcher : 30);
   const MAX_CAMP_LEVEL = 4, PRIEST_PROMOTION_COST = 8;
   const CAMP_UPGRADE_COSTS = [14, 86, 175, 250];
-  const WALL_RELOCATION_COST = 8;
   const RIDING = { onFoot: 112, pace: 130, gallop: 184, endurance: 5, recovery: 8, cost: 5, siteMin: 550, siteMax: 680, legacyNear: 500 };
-  const HOURS = { day: 315, night: 90, blood: 105 };
-  const RAID_WARNING = 60;
+  // a brisk clock: 2.5-minute days, 90-second raids; every fifth night is a 100-second blood moon,
+  // and each blood moon that has passed makes every monster tougher from then on
+  const HOURS = { day: 150, night: 90, blood: 100 };
+  const RAID_WARNING = 30;
+  const BLOOD_CYCLE = 5;
+  const BLOOD_GROWTH = { hp: 0.2, damage: 0.1 };
+  const nightPhase = day => day % BLOOD_CYCLE === 0 ? 'blood' : 'night';
+  const bloodMoonsPassed = day => Math.floor(Math.max(0, day - 1) / BLOOD_CYCLE);
   const CAMP_HEAL_PER_SECOND = 1;
   const REFUGEE_REST = 70, REFUGEE_COST = 3;
   const PARTS = { craft: '炉铸基座', battle: '暮巢心核', patron: '商盟金印', explore: '引龙古符' };
@@ -53,14 +58,30 @@
     warrior: { name: '兵营', level: 2, price: 10, tool: '剑与盾' },
     priest: { name: '修道院', level: 3, price: 16, crystalCost: 4, needsRelic: true, tool: '魔晶圣印', toolCurrency: 'tokens' }
   };
-  const BARRACKS_UPGRADE = { name: '升级兵营', level: 3, price: 16, seconds: 6 };
+  // upgrading a workshop promotes every member of its trade at once, now and later (2026-12-11:
+  // replaced the one-by-one promotions, priced at roughly a dozen of the old promotions)
+  const WORKSHOP_UPGRADES = {
+    builderUpgrade: { role: 'builder', name: '升级木匠棚', level: 1, price: 80, seconds: 6 },
+    archerUpgrade: { role: 'archer', name: '升级猎弓工坊', level: 2, price: 96, seconds: 6 },
+    barracksUpgrade: { role: 'warrior', name: '升级兵营', level: 3, price: 144, seconds: 6 },
+    monasteryUpgrade: { role: 'priest', name: '升级修道院', level: 3, price: 0, crystalCost: 80, seconds: 6 }
+  };
+  const BARRACKS_UPGRADE = WORKSHOP_UPGRADES.barracksUpgrade;
+  const upgradeFor = role => Object.keys(WORKSHOP_UPGRADES).find(kind => WORKSHOP_UPGRADES[kind].role === role) || null;
+  // the siege cart: slow, long-ranged, splashing stones; it rides along on expeditions and guards the camp at night
+  const SIEGE_RANKS = {
+    1: { hp: 34, damage: 8, radius: 48, targets: 8, interval: 4.5, range: 215, core: 16 },
+    2: { level: 3, price: 40, hp: 46, damage: 11, radius: 56, targets: 10, interval: 4.1, range: 235, core: 22 },
+    3: { level: 4, price: 70, hp: 60, damage: 15, radius: 64, targets: 12, interval: 3.7, range: 255, core: 28 }
+  };
   const WALL_BUILD_RATE = 1.75;
   const PLANS = {
     wall: { name: '木墙', level: 0, price: 2, seconds: 4 },
     stone: { name: '升级城墙', level: 1, price: 2, seconds: 5 },
     gate: { name: '营门', level: 0, price: 5, seconds: 5 },
     clear: { name: '清理杂物', level: 0, price: 0, seconds: 3 },
-    farm: { name: '升级农舍', level: 1, price: 8, seconds: 5 },
+    field: { name: '农舍', level: 1, price: 0, seconds: 6 },
+    farm: { name: '升级农舍', level: 1, price: 30, seconds: 5 },
     tower: { name: '弓塔', level: 2, price: 12, seconds: 7 },
     siege: { name: '攻城车', level: 3, price: 20, seconds: 10 }
   };
@@ -69,15 +90,19 @@
     deer: { name: '鹿', hp: 4, speed: 135, gold: 5, delay: 55, sites: 4, min: 440, max: 1220 },
     bear: { name: '熊', hp: 11, speed: 98, gold: 10, delay: 82, sites: 3, min: 1150, max: 1710 }
   };
+  // after each kill an archer heads home with the haul with a chance that rises with what it carries:
+  // nothing at `from` gold or less, certain at `full` gold
+  const HUNT_RETURN = { from: 2, full: 15 };
+  const huntReturnChance = carried => Math.min(1, Math.max(0, (carried - HUNT_RETURN.from) / (HUNT_RETURN.full - HUNT_RETURN.from)));
   const FARM_SIZE = 2;
   const FARM_CYCLE = {
-    1: { seconds: 74, gold: 3 },
-    2: { seconds: 64, gold: 4 },
-    3: { seconds: 58, gold: 5 }
+    1: { seconds: 84, gold: 4 },
+    2: { seconds: 74, gold: 5 },
+    3: { seconds: 66, gold: 7 }
   };
   const FARM_UPGRADES = {
     2: PLANS.farm,
-    3: { level: 3, price: 14, seconds: 8 }
+    3: { level: 3, price: 60, seconds: 8 }
   };
   const TOWER_RANKS = {
     1: { ...PLANS.tower, hp: 12, range: 235, damage: 2, interval: 1.05 },
@@ -134,8 +159,8 @@
   const CAMP_RANGE = 108, CAMP_ALERT = 155, TOOL_RANGE = 60;
 
   root.LongNightRules = { ROLES, PROMOTION_HP, SPECIALTIES, residentMaxHp, residentName, residentIdentity, residentRecord, attackRange, MAX_CAMP_LEVEL, PRIEST_PROMOTION_COST, RIDING,
-    HOURS, RAID_WARNING, CAMP_HEAL_PER_SECOND, REFUGEE_REST, REFUGEE_COST, PARTS, CAMP_UPGRADE_COSTS, WALL_RELOCATION_COST,
-    BANK_GOAL, MERCHANT_WORKERS, BANK_SITE, FOUNDATION_WORK, BOSS_DROP_LIMIT, WORKSHOPS, BARRACKS_UPGRADE, PLANS, WALL_BUILD_RATE, WILDLIFE,
+    HOURS, RAID_WARNING, CAMP_HEAL_PER_SECOND, REFUGEE_REST, REFUGEE_COST, PARTS, CAMP_UPGRADE_COSTS, BLOOD_CYCLE, BLOOD_GROWTH, nightPhase, bloodMoonsPassed,
+    BANK_GOAL, MERCHANT_WORKERS, BANK_SITE, FOUNDATION_WORK, BOSS_DROP_LIMIT, WORKSHOPS, WORKSHOP_UPGRADES, BARRACKS_UPGRADE, upgradeFor, SIEGE_RANKS, PLANS, WALL_BUILD_RATE, WILDLIFE, HUNT_RETURN, huntReturnChance,
     FARM_SIZE, FARM_CYCLE, FARM_UPGRADES, TOWER_RANKS, STAFF_AWAKEN_COST,
     CRYSTAL_PICKUP_RADIUS, CRYSTAL_PICKUP_FLIGHT, CRYSTAL_PICKUP_FLASH, SPELLS,
     MAX_CHAPTER, TEAM_MAX, PHASES, CAMP_RANGE, CAMP_ALERT, TOOL_RANGE };

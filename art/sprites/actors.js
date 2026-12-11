@@ -406,6 +406,36 @@
   const HOUND_TAIL = ['.oo.....', 'omho....', '.omoo...', '..omhho.', '....ooo.'];
   const HOUND_INK = { o: '#23242e', d: '#3e3d4b', m: '#626679', h: '#9ba0ad', e: '#e3bc87' };
 
+  // ---- the night bat: a small flier drawn well above its shadow, wings beating in four frames ----
+  const BAT_BODY = ['.o...o.', '.oo.oo.', 'ommmmmo', 'omemeho', '.ommmo.', '.odmdo.', '..odo..'];
+  const BAT_WINGS = [
+    // raised
+    ['oo........', 'ohoo......', '.omhoo....', '..odwmoo..', '...odwwmoo', '....oodwdo', '.......ooo'],
+    // level
+    ['ooooooooo.', 'ohmmmmmmmo', '.odwwdwwdo', '..odo.odoo', '...o...o..'],
+    // lowered
+    ['.......ooo', '....oodmmo', '..oodwwdo.', '.odwwdoo..', 'odwdoo....', 'ooo.......']
+  ];
+  const BAT_WING_Y = [-6, -2, -1];
+  const BAT_INK = { o: '#1d1823', d: '#352a3f', m: '#584767', h: '#8c76a0', w: '#45344f', e: '#ff6a55' };
+
+  function bat(c, p, entity, state, clock) {
+    const ink = entity.threatTier ? { ...BAT_INK, e: entity.threatTier === 2 ? '#ffd27a' : '#ff9a52' } : BAT_INK;
+    const seed = (entity.id || 0) * 0.37;
+    const frame = [0, 1, 2, 1][Math.floor(clock * 11 + seed * 4) % 4];
+    // cruising altitude with a slow bob; it swoops down to strike
+    const dive = state === 'slash' ? 12 : state === 'hurt' ? 4 : 0;
+    const lift = 34 + Math.round(Math.sin(clock * 4.6 + seed * 6) * 3) - dive;
+    const u = 2, wings = BAT_WINGS[frame], span = wings[0].length * u, half = 3.5 * u;
+    c.save();
+    c.translate(Math.round(p.x), Math.round(p.y - lift));
+    sprite(c, wings, -half - span + u, BAT_WING_Y[frame] * u, u, ink);
+    sprite(c, wings, half - u, BAT_WING_Y[frame] * u, u, ink, true);
+    sprite(c, BAT_BODY, -half, -3 * u, u, ink);
+    c.restore();
+    enemyBadge(c, { x: p.x, y: p.y - lift }, entity, 14);
+  }
+
   function enemyBadge(c, p, entity, height) {
     if (entity.threatTier) rect(c, p.x - 4, p.y - height - 3, 8, 2, entity.threatTier === 2 ? '#f5c88a' : '#c67d77');
     if (entity.maxHp && entity.hp < entity.maxHp) {
@@ -491,6 +521,7 @@
     const motion = entity.motion;
     const start = motion?.starts ?? clock;
     const progress = motion ? clamp01((clock - start) / Math.max(0.01, motion.until - start)) : 0;
+    if (kind === 'enemy' && entity.kind === 'bat') return bat(c, p, entity, state, clock);
     if (kind === 'enemy' && root.LastStandRealmArt.monster?.(c, p, entity, clock, state, step, progress)) return;
     if (kind === 'enemy' && entity.kind === 'breaker') return breaker(c, p, entity, state, step, progress);
     if (kind === 'enemy' && entity.kind === 'scout') return hound(c, p, entity, state, step, progress);

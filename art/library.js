@@ -81,8 +81,10 @@
       ['孢囊兽', actor('enemy', { kind: 'seeder' })], ['孢芽怪', actor('enemy', { kind: 'whelp' })],
       ['灰骨投手', actor('enemy', { kind: 'ash' })], ['棺背怪', actor('enemy', { kind: 'coffin' })],
       ['荒原掠食者', actor('enemy', { kind: 'wanderer' }), 'wanderer.js'],
-      ['第 7 日强化', actor('enemy', { kind: 'grunt', threatTier: 1 })],
-      ['第 14 日强化', actor('enemy', { kind: 'grunt', threatTier: 2 })]
+      ['荆棘巡夜怪（5 日）', actor('enemy', { kind: 'grunt', threatTier: 1 })],
+      ['暮色卫兵（10 日）', actor('enemy', { kind: 'grunt', threatTier: 2 })],
+      ['夜蝠（飞行）', actor('enemy', { kind: 'bat' })],
+      ['血翼夜蝠（10 日）', actor('enemy', { kind: 'bat', threatTier: 2 })]
     ] },
     { id: 'bosses', title: '首领与精英', source: 'bosses.js', items: [
       ['独眼巨人', actor('boss', { kind: 'cyclops', hp: 76, maxHp: 76 })],

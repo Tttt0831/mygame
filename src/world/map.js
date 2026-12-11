@@ -18,24 +18,129 @@
     return cells;
   });
 
-  function region(rows = REALM_ROWS) {
-    const campRow = Math.floor(rows / 2);
-    const campCell = index(50, campRow);
+  // Corner layout: an irregular patch of land inside a 100 x 60 grid. Two L-shaped borders meet
+  // around it: mountains along the west and south behind the camp's corner, and an L-shaped
+  // coastline along the north and east, with open sea behind the cave's far corner. The camp
+  // sits in the south-west corner with a sheltered pocket for farms; the main cave holds the far
+  // north-east corner by the sea and wild spore nests the other two corners.
+  // `cliffs` holds every impassable tile (mountains and sea); `sea` marks the water among them.
+  // `span` is the column range the camera and map show: the sea past it is never scrolled to.
+  // Coordinates below are for a south-west camp; half the maps are mirrored.
+  const CORNER_ROWS = 60;
+  const CORNER = { camp: [12, 46], cave: [57, 11], spores: [[11, 11], [57, 49]], relics: [[14, 23], [35, 28], [52, 37]] };
+
+  function blob(set, cx, cy, r) {
+    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++) for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
+      if (x >= 0 && y >= 0 && x < COLS && (x - cx) ** 2 + (y - cy) ** 2 <= r * r) set.add(index(x, y));
+    }
+  }
+
+  function cornerTerrain(rows) {
+    const phase = Array.from({ length: 12 }, () => Math.random() * Math.PI * 2);
+    const wave = (t, k) => Math.sin(t * 0.17 + phase[k]) * 2.2 + Math.sin(t * 0.43 + phase[k + 1]) * 1.1;
+    const [cx, cy] = CORNER.camp;
+    const wild = (x, y) => clamp((Math.hypot(x - cx, y - cy) - 10) / 10, 0, 1);  // calm cliff line around the camp pocket
+    const cliffs = new Set(), sea = new Set();
+    for (let y = 0; y < rows; y++) for (let x = 0; x < COLS; x++) {
+      const k = wild(x, y);
+      const left = 2.5 + Math.abs(wave(y, 0)) * k;
+      const coast = 65 + wave(y, 2) * 1.4 + Math.sin(y * 0.11 + phase[4]) * 2.5;
+      const top = 2.5 + Math.abs(wave(x, 5)) * 1.3;
+      const bottom = rows - 4.5 - Math.abs(wave(x, 8)) * k;
+      const i = index(x, y);
+      // the north and east rims are coast; the west and south rims (behind the camp) are mountains
+      if (x > coast || (y < top && x >= left)) { cliffs.add(i); sea.add(i); }
+      else if (x < left || y > bottom) cliffs.add(i);
+    }
+    const far = (x, y, spots, gap) => spots.every(([sx, sy]) => Math.hypot(x - sx, y - sy) >= gap);
+    const keep = [CORNER.camp, CORNER.cave, ...CORNER.spores];
+    // bays cutting in from the northern and eastern coast
+    for (let n = 0, made = 0; n < 40 && made < 3; n++) {
+      const north = Math.random() < 0.5;
+      const x = north ? 18 + Math.random() * 30 : 64, y = north ? 3 : 18 + Math.random() * 22;
+      if (!far(x, y, keep, 13)) continue;
+      const bite = new Set();
+      blob(bite, x, y, 3 + Math.random() * 2.5);
+      for (const i of bite) { cliffs.add(i); sea.add(i); }
+      made++;
+    }
+    // ridges: short rock spines in the open field that make choke points
+    for (let n = 0, made = 0; n < 60 && made < 4; n++) {
+      const x = 20 + Math.random() * 38, y = 12 + Math.random() * 34;
+      if (!far(x, y, keep, 14) || !far(x, y, [CORNER.camp], 22)) continue;
+      const angle = Math.random() * Math.PI, length = 3 + Math.random() * 4;
+      for (let t = -length / 2; t <= length / 2; t += 0.8) blob(cliffs, x + Math.cos(angle) * t, y + Math.sin(angle) * t, 1.1 + Math.random() * 0.7);
+      made++;
+    }
+    return { cliffs, sea };
+  }
+
+  // nearest spot to (x, y) whose surrounding square of radius r is land
+  function landSpot(cliffs, x, y, r) {
+    for (let d = 0; d <= 12; d++) for (let dy = -d; dy <= d; dy++) for (let dx = -d; dx <= d; dx++) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) !== d) continue;
+      const px = x + dx, py = y + dy;
+      let ok = px - r >= 1 && py - r >= 1 && px + r < COLS - 1;
+      for (let j = -r; ok && j <= r; j++) for (let i = -r; ok && i <= r; i++) if (cliffs.has(index(px + i, py + j))) ok = false;
+      if (ok) return [px, py];
+    }
+    return [x, y];
+  }
+
+  function cornerRegion(rows) {
+    for (let attempt = 0; ; attempt++) {
+      const { cliffs, sea } = cornerTerrain(rows);
+      const camp = CORNER.camp;
+      const cave = landSpot(cliffs, ...CORNER.cave, 3);
+      const spores = CORNER.spores.map(([x, y]) => landSpot(cliffs, x, y, 1));
+      const relics = CORNER.relics.map(([x, y]) => landSpot(cliffs, x, y, 1));
+      // flood from the camp; land it cannot reach becomes mountain, or sea where it touches the sea
+      const reach = new Uint8Array(COLS * rows), queue = [index(...camp)];
+      reach[queue[0]] = 1;
+      while (queue.length) {
+        const i = queue.pop();
+        for (const j of neighbors[i]) if (j < reach.length && !reach[j] && !cliffs.has(j)) { reach[j] = 1; queue.push(j); }
+      }
+      const targets = [[cave[0], cave[1] + 3], ...spores, ...relics];
+      if (attempt < 12 && targets.some(([x, y]) => !reach[index(x, y)])) continue;
+      for (let i = 0; i < reach.length; i++) {
+        if (reach[i] || cliffs.has(i)) continue;
+        cliffs.add(i);
+        if (neighbors[i].some(j => sea.has(j))) sea.add(i);
+      }
+      const flip = Math.random() < 0.5;
+      const at = ([x, y]) => index(flip ? COLS - 1 - x : x, y);
+      const mirror = set => flip ? new Set([...set].map(i => index(COLS - 1 - i % COLS, Math.floor(i / COLS)))) : set;
+      // show about ten columns of sea past the furthest land
+      let last = 0;
+      for (let i = 0; i < reach.length; i++) if (reach[i]) last = Math.max(last, i % COLS);
+      const end = Math.min(COLS, last + 11);
+      return { cliffs: mirror(cliffs), sea: mirror(sea), camp: at(camp), cave: at(cave), spores: spores.map(at), relics: relics.map(at),
+        span: flip ? [COLS - end, COLS] : [0, end], facing: flip ? -Math.PI * 3 / 4 : -Math.PI / 4 };
+    }
+  }
+
+  function region(rows = REALM_ROWS, layout = 'classic') {
+    const corner = layout === 'corner' ? cornerRegion(rows) : null;
+    const campCell = corner ? corner.camp : index(50, Math.floor(rows / 2));
+    const campRow = Math.floor(campCell / COLS), campCol = campCell % COLS;
     const regions = [[15, 6], [57, -17], [88, -4]];
-    const [relicX, relicY] = regions[Math.floor(Math.random() * regions.length)];
     const jitter = () => Math.floor(Math.random() * 5) - 2;
-    const relicCell = index(relicX + jitter(), campRow + relicY + jitter());
+    const [relicX, relicY] = regions[Math.floor(Math.random() * regions.length)];
+    const relicCell = corner ? corner.relics[Math.floor(Math.random() * corner.relics.length)]
+      : index(relicX + jitter(), campRow + relicY + jitter());
     const occupied = new Set([campCell, relicCell]);
     const ruins = new Set();
     for (let y = 2; y < rows - 2; y++) {
       for (let x = 2; x < COLS - 2; x++) {
         const i = index(x, y);
-        if (Math.abs(x - 50) + Math.abs(y - campRow) < 10 || occupied.has(i)) continue;
+        if (Math.abs(x - campCol) + Math.abs(y - campRow) < 10 || occupied.has(i) || corner?.cliffs.has(i)) continue;
         if (Math.random() < 0.026) ruins.add(i);
       }
     }
     return {
       rows, occupied, ruins, nestCells: new Set(), nests: [], refugees: [], altar: null,
+      ...(corner ? { layout: 'corner', cliffs: corner.cliffs, sea: corner.sea, span: corner.span, facing: corner.facing, cornerPlan: { cave: corner.cave, spores: corner.spores } } : {}),
       camp: { ...center(campCell), cell: campCell },
       materials: [{ ...center(relicCell), cell: relicCell, taken: false }]
     };
@@ -49,8 +154,9 @@
   }
 
   class Navigation {
-    constructor(ruins, walls, nestCells, rows = REALM_ROWS) {
+    constructor(ruins, walls, nestCells, rows = REALM_ROWS, cliffs = null) {
       this.ruins = ruins;
+      this.cliffs = cliffs || new Set();
       this.walls = walls;
       this.nestCells = nestCells;
       this.cache = new Map();
@@ -66,7 +172,7 @@
       this.version++;
     }
 
-    terrain(i) { return i < 0 || i >= this.length || this.ruins.has(i) || this.nestCells.has(i); }
+    terrain(i) { return i < 0 || i >= this.length || this.cliffs.has(i) || this.ruins.has(i) || this.nestCells.has(i); }
 
     blocked(i, friendly = false) {
       const wall = this.walls.get(i);
@@ -149,9 +255,12 @@
   }
 
   class Exploration {
-    constructor(rows = REALM_ROWS) {
+    // `solid` tiles (cliffs) are revealed like land but not counted toward the explored share
+    constructor(rows = REALM_ROWS, solid = null) {
       this.rows = rows;
       this.tiles = new Uint8Array(COLS * rows);
+      this.solid = solid || new Set();
+      this.land = COLS * rows - this.solid.size;
       this.count = 0;
       this.origin = -1;
       this.radius = 7;
@@ -171,7 +280,7 @@
           const i = index(col, row);
           if ((col - x) ** 2 + (row - y) ** 2 <= radius ** 2 && !this.tiles[i]) {
             this.tiles[i] = 1;
-            this.count++;
+            if (!this.solid.has(i)) this.count++;
           }
         }
       }
@@ -203,5 +312,5 @@
     }
   }
 
-  root.LastStandMap = { SIZE, COLS, ROWS, REALM_ROWS, WIDTH, clamp, distance, index, center, cell, region, overlaps, Navigation, Exploration };
+  root.LastStandMap = { SIZE, COLS, ROWS, REALM_ROWS, CORNER_ROWS, WIDTH, clamp, distance, index, center, cell, region, overlaps, Navigation, Exploration };
 })(globalThis);

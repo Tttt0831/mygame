@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const { COLS, ROWS, REALM_ROWS, Navigation, Exploration, distance } = root.LastStandMap;
+  const { COLS, ROWS, REALM_ROWS, CORNER_ROWS, Navigation, Exploration, distance } = root.LastStandMap;
   const { PARTS, ROLES, HOURS, WILDLIFE, FARM_SIZE, REFUGEE_REST, TOWER_RANKS, RIDING, residentMaxHp, residentIdentity } = root.LongNightRules;
   const SAVE_KEY = 'last-stand-realm-v1';
   const SLOT_COUNT = 3;
@@ -28,7 +28,7 @@
     try {
       const save = JSON.parse(game.storage.getItem(slotKey(slot)));
       if (!save || save.version !== 1 || !Array.isArray(save.exploration) ||
-        ![COLS * ROWS, COLS * REALM_ROWS].includes(save.exploration.length) ||
+        ![COLS * ROWS, COLS * REALM_ROWS, COLS * CORNER_ROWS].includes(save.exploration.length) ||
         !['playing', 'safe', 'won'].includes(save.state)) return null;
       if (save.phase === 'clear') {
         // Old checkpoints in the dawn window already settled interest.
@@ -60,13 +60,13 @@
       warriorBaseHp: ROLES.warrior.hp, raiderBalance: 1,
       wildlifeBaseHp: { deer: WILDLIFE.deer.hp, bear: WILDLIFE.bear.hp },
       player: actor(game.player), residents: game.residents.map(actor), casualties: game.casualties, rescued: game.rescued, rescues: game.rescues,
-      map: { ...map, helipad: altar, resources: [], occupied: [...game.claimed], ruins: [...map.ruins], nestCells: [...map.nestCells], brush: [...map.brush] },
+      map: { ...map, helipad: altar, resources: [], occupied: [...game.claimed], ruins: [...map.ruins], nestCells: [...map.nestCells], brush: [...map.brush], ...(map.cliffs ? { cliffs: [...map.cliffs], sea: [...(map.sea || [])] } : {}) },
       walls: [...game.walls], workshops: [...game.workshops], plans: [...game.plans],
       farms: [...game.farms], farmTiles: [...game.farmTiles], towers: [...game.towers], herds: game.herds.map(site => ({ ...site, animal: site.animal && actor(site.animal) })),
       phase: game.phase, phaseLeft: game.phaseLeft, day: game.day, spawnClock: game.spawnClock, bloodGiantDay: game.bloodGiantDay,
       bloodWave: game.bloodWave,
       hasMount: game.hasMount, mountSite: game.mountSite, openingWaves: game.openingWaves,
-      enemies: game.enemies.map(({ nest, pursuer, ...enemy }) => ({ ...actor(enemy), nestId: nest && nest.id,
+      enemies: game.enemies.map(({ nest, pursuer, focus, ...enemy }) => ({ ...actor(enemy), nestId: nest && nest.id,
         targetId: pursuer && (pursuer === game.player ? 0 : pursuer === game.elemental ? -1 : pursuer.id) })),
       shots: game.shots.map(({ source, ...shot }) => ({ ...shot, sourceId: source === game.player ? 0 : shot.hostile ? null : source?.id })),
       tracked: game.tracked && { x: game.tracked.x, y: game.tracked.y, cell: game.tracked.cell },
@@ -157,7 +157,8 @@
       game.satelliteNests = s.satelliteNests || [];
       const rows = s.exploration.length / COLS;
       const { helipad, resources, ...map } = s.map;
-      game.map = { ...map, altar: map.altar ?? helipad ?? null, rows, occupied: new Set(s.map.occupied), ruins: new Set(s.map.ruins), nestCells: new Set(s.map.nestCells) };
+      game.map = { ...map, altar: map.altar ?? helipad ?? null, rows, occupied: new Set(s.map.occupied), ruins: new Set(s.map.ruins), nestCells: new Set(s.map.nestCells),
+        ...(s.map.cliffs ? { cliffs: new Set(s.map.cliffs), sea: new Set(s.map.sea || []) } : {}) };
       for (const site of game.map.refugees) site.ready = Math.min(site.ready ?? 0, REFUGEE_REST);
       for (const relic of game.map.materials) relic.name = PARTS.explore;
       game.camp = game.map.camp;
@@ -208,11 +209,11 @@
           animal.hp += WILDLIFE[kind].hp - wildlifeHp[kind];
         }
       }
-      game.nav = new Navigation(game.map.ruins, game.walls, game.map.nestCells, rows);
+      game.nav = new Navigation(game.map.ruins, game.walls, game.map.nestCells, rows, game.map.cliffs);
       game.map.brush = Array.isArray(s.map.brush) ? new Set(s.map.brush) : game.seedBrush();
-      game.exploration = new Exploration(rows);
+      game.exploration = new Exploration(rows, game.map.cliffs);
       game.exploration.tiles.set(s.exploration);
-      game.exploration.count = s.exploration.reduce((a, b) => a + b, 0);
+      game.exploration.count = s.exploration.reduce((a, b, i) => a + (b && !game.exploration.solid.has(i) ? 1 : 0), 0);
       game.exploration.radius = game.parts.explore ? 8 : 7;
       const oldMount = game.mountSite;
       if (!game.hasMount && oldMount && !game.exploration.has(oldMount) && distance(game.camp, oldMount) < RIDING.legacyNear) {

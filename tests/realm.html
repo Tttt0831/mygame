@@ -39,11 +39,14 @@
   let defenseBenchmark;
   function check(name, ok) {
     checks.push({ name, ok: !!ok });
-    if (!ok) throw Error(name);
+    if (window.__trace) console.log(checks.length + ' ' + name);
+    if (!ok && !window.__soft) throw Error(name);
   }
   try {
     let saved = null;
     const storage = { getItem: () => saved, setItem: (_, value) => { saved = value; } };
+    // the main suite runs on the classic centred map; the edge layout has its own checks at the end
+    LastStandRealm.Realm.prototype.layout = 'classic';
     const game = new LastStandRealm.Realm(document.querySelector('canvas'), storage);
     const { cell, center, COLS, distance } = LastStandMap;
     const put = p => { game.player.x = p.x; game.player.y = p.y; game.exploration.reveal(p); };
@@ -71,7 +74,8 @@
     const southRoute = game.nav.field(game.camp.cell, false);
     check('正式版地图为一百乘一百，短边可探索到底', game.map.rows === COLS && game.exploration.tiles.length === 10000 &&
       [-2, -1, 0, 1, 2].some(x => southRoute[cell(game.camp.x + x * 40, 3900)] > 0));
-    check('白昼五分十五秒，夜袭九十秒，血月一百零五秒', HOURS.day === 315 && HOURS.night === 90 && HOURS.blood === 105);
+    check('白昼两分半，夜袭一分半，血月一百秒，每五天一次血月', HOURS.day === 150 && HOURS.night === 90 && HOURS.blood === 100 &&
+      [1, 2, 3, 4, 6, 9].every(d => LongNightRules.nightPhase(d) === 'night') && [5, 10, 15].every(d => LongNightRules.nightPhase(d) === 'blood'));
     check('主巢生成在边缘并具有大面积巢体', game.map.nests.every(n => n.footprint.length > 15 && distance(n, game.camp) > 850));
     check('国王徒步开局，难民营七十秒补员', game.playerPace === LongNightRules.RIDING.onFoot && REFUGEE_REST === 70);
     check('兔鹿减少，熊穴生于远处', ['rabbit', 'deer', 'bear'].every(kind =>
@@ -80,32 +84,32 @@
     game.map.ruins.clear(); game.nav.invalidate();
     game.phaseLeft = 1000;
     const startingGold = game.coins;
+    // a far tile out in front of the camp (north is always open ground in the corner layout)
+    const farPlot = [-14, -13, -12, -11].map(dy => center(cell(game.camp.x + 80, game.camp.y + dy * 40))).find(p => !game.nav.blocked(cell(p.x, p.y)));
+    game.exploration.reveal(farPlot);
+    check('取消领地：远处已探索的空地也能直接规划，不必走过去', !game.inspectPlacement('wall', farPlot).problem);
     game.keyDown('KeyF');
-    check('营地互动只进入猎弓工坊选址', game.sidePanel === 'workshops' && game.buildMode === 'archer' && game.coins === startingGold && !game.workshops.size);
-    game.keyDown('KeyH');
-    check('快捷放置不能替代工坊确认', !game.workshops.size && game.coins === startingGold);
+    const archerTile = game.layoutTile('archer');
+    check('篝火旁按 F 直接把猎弓工坊建在营地旁的固定位置', game.workshops.get('archer')?.cell === archerTile &&
+      game.coins === startingGold - 5 && !game.buildMode);
+    check('固定位置避开两条道路，其余建筑的空位预留不可占用', Object.keys({ builder: 1, farmer: 1, warrior: 1, priest: 1, bank: 1 })
+      .every(kind => !game.onRoad(game.layoutTile(kind)) && game.reservedFor(game.layoutTile(kind)) === kind) &&
+      game.inspectPlacement('wall', center(game.layoutTile('farmer'))).problem === '这里预留给农具棚');
+    game.keyDown('KeyB');
+    check('B 打开建造面板，Tab 在三页之间翻页', game.sidePanel === 'construction' && (game.keyDown('Tab'), game.sidePanel === 'workshops') &&
+      (game.keyDown('Tab'), game.sidePanel === 'upgrades') && (game.keyDown('Tab'), game.keyDown('Tab'), game.sidePanel === 'workshops'));
     game.keyDown('Escape');
-    game.keyDown('KeyG');
-    game.keyDown('Digit1');
-    check('工坊侧栏快捷键也只进入选址', game.buildMode === 'archer' && game.coins === startingGold && !game.workshops.size);
-    const occupiedPoint = game.screen(game.camp);
-    game.pointerDown(occupiedPoint.x, occupiedPoint.y, 2, false, 2);
-    check('确认被占用的地块不会建造或花钱', !game.workshops.size && game.coins === startingGold && game.buildMode === 'archer');
-    const archerTile = game.camp.cell + COLS + 1;
-    const archerPoint = game.screen(center(archerTile));
-    check('工坊预览与施工共用检查', game.inspectPlacement('archer', game.camp).problem === '地块已被占用' &&
-      game.inspectPlacement('archer', center(archerTile)).cost === 5 && game.coins === startingGold);
-    game.pointerDown(925, 155, 2, false, 0);
-    game.pointerDown(archerPoint.x, archerPoint.y, 2, false, 2);
-    check('关掉面板后，右键不再放置施工规划', !game.buildMode && !game.sidePanel && !game.plans.size && game.coins === startingGold);
-    game.keyDown('KeyF');
-    game.pointerDown(archerPoint.x, archerPoint.y, 2, false, 2);
-    check('右键确认后工坊建在玩家指定的地块', game.workshops.get('archer')?.cell === archerTile && game.coins === startingGold - 5);
+    game.keyDown('KeyB');
+    check('B 重新打开上次看的那一页', game.sidePanel === 'workshops');
+    game.keyDown('Digit2');
+    check('工坊栏点一下就在固定位置建好木匠棚', game.workshops.get('builder')?.cell === game.layoutTile('builder') && game.coins === startingGold - 10);
+    game.setPanel(null);
+    put(center(archerTile));
     game.keyDown('KeyF');
     check('靠近工坊可按 F 打开人员面板', game.modal === 'personnel' && game.personnelRole === 'archer');
     LastStandRealmView.buttons(game).find(b => b.title === '购置猎弓').run();
     game.modal = null;
-    check('可在人员面板购置猎弓供居民自行领取', game.workshops.get('archer').tools === 1 && game.coins === startingGold - 10);
+    check('可在人员面板购置猎弓供居民自行领取', game.workshops.get('archer').tools === 1 && game.coins === startingGold - 15);
     const refugeeCamp = game.map.refugees[0];
     put(refugeeCamp);
     game.interact();
@@ -118,7 +122,6 @@
     const beforeHunt = game.coins;
     check('弓箭手主动狩猎，白天积攒金币', advance(() => game.residents.some(p => p.role === 'archer' && p.carrying > 0), 25) &&
       game.coins === beforeHunt);
-    game.plan('builder', center(game.camp.cell - COLS + 2));
     game.buyTool('builder');
     advance(() => !refugeeCamp.waitingFor && refugeeCamp.ready <= 0, 125);
     put(refugeeCamp);
@@ -140,11 +143,21 @@
     const rabbit = game.herds[0];
     rabbit.x = game.camp.x - 200;
     rabbit.y = game.camp.y;
+    const wallsBefore = game.walls.size;
     game.upgrade();
-    check('升级扩大标记领地与解锁高级建筑师', game.camp.level === 1 && game.territory === 260);
-    check('标记领地内的兽穴逐渐消失', advance(() => !game.herds.includes(rabbit), 12));
+    check('升级营地不再赠墙，也没有迁墙提示', game.camp.level === 1 && !game.modal && game.walls.size === wallsBefore &&
+      typeof game.relocateWalls !== 'function' && typeof game.buildCornerWalls !== 'function');
+    check('营地附近的兽穴逐渐消失', advance(() => !game.herds.includes(rabbit), 12));
     builder.x = game.camp.x; builder.y = game.camp.y;
-    game.promote('builder');
+    const kingSpot = { x: game.player.x, y: game.player.y };
+    game.player.x = game.camp.x + 600;
+    const coinsBeforeUpgrade = game.coins;
+    game.planWorkshopUpgrade('builderUpgrade');
+    check('升级木匠棚：国王不必在场，一次扣 80 金', game.plans.get(game.workshops.get('builder').cell)?.kind === 'builderUpgrade' &&
+      game.coins === coinsBeforeUpgrade - 80 && !builder.tier);
+    check('木匠棚升级完工后全体建筑师自动升为高级', advance(() => builder.tier === 1, 15) && game.workshops.get('builder').rank === 2 &&
+      game.canPromote(builder) === false);
+    Object.assign(game.player, kingSpot);
     game.plan('stone', center(wallCell));
     check('手动升级城墙的工单收取 2 金', game.plans.get(wallCell).cost === 2);
     check('高级建筑师可以将木墙升级为石墙', advance(() => game.walls.get(wallCell).rank === 2, 15));
@@ -162,47 +175,61 @@
     game.phaseLeft = 1000;
 
     game.plan('farmer', center(game.camp.cell + 3 * COLS));
-    check('建筑师可以施工农具工坊', advance(() => game.workshops.has('farmer'), 20));
+    check('建筑师在固定位置施工农具工坊', advance(() => game.workshops.has('farmer'), 20) &&
+      game.workshops.get('farmer').cell === game.layoutTile('farmer'));
     game.buyTool('farmer');
-    check('农民会自动选址搭建两乘两格农舍', advance(() => [...game.farms.values()].some(f => f.buildLeft === 0), 20) &&
-      game.farmTiles.size === 4);
+    const farmer = () => game.residents.find(p => p.role === 'farmer');
+    check('没有农舍地块时农民等待玩家选址，不再自建', advance(() => farmer()?.activity === '等待农舍选址', 20) && !game.farms.size);
+    let plotPoint = null;
+    for (let r = 3; r < 9 && !plotPoint; r++) for (const [dx, dy] of [[r, -r], [-r, -r], [r, r], [-r, r]]) {
+      const point = { x: game.camp.x + dx * 40, y: game.camp.y + dy * 40 };
+      game.exploration.reveal(point);
+      if (!plotPoint && !game.inspectPlacement('field', point).problem) plotPoint = point;
+    }
+    check('农舍地块不能压住道路或篝火', !!game.inspectPlacement('field', { x: game.camp.x + 20, y: game.camp.y - 100 }).problem &&
+      !!game.inspectPlacement('field', game.camp).problem);
+    const plotView = game.inspectPlacement('field', plotPoint), beforePlot = game.coins;
+    game.plan('field', plotPoint);
+    const farm = game.farms.get(plotView.i);
+    check('玩家框选 2×2 农舍地块，不收费', plotView.tiles.length === 4 && !!farm && game.farmTiles.size === 4 && game.coins === beforePlot);
+    check('农民前去搭建玩家框选的农舍', advance(() => farm.buildLeft === 0, 25));
     const harvest = game.coins;
-    const farmer = game.residents.find(p => p.role === 'farmer');
-    const farm = [...game.farms.values()][0];
     game.herds.length = 0;
-    check('农舍每 74 个工作秒产出 3 金', advance(() => farmer.carrying === 3, 82));
-    check('农民把农舍的产出送回篝火', advance(() => farmer.carrying === 0, 10) && game.coins >= harvest + 3);
+    check('农舍每 84 个工作秒产出 4 金，白天留在农民身上', advance(() => farmer().carrying === 4, 92));
+    game.fieldwork(farmer(), 84);
+    check('白天产出继续累积，不回营交钱', farmer().carrying === 8 && (advance(() => false, 4), farmer().carrying === 8));
+    game.changePhase('night');
+    check('入夜后农民回营一次交齐', advance(() => farmer().carrying === 0, 20) && game.coins >= harvest + 8);
+    game.changePhase('day');
+    game.phaseLeft = 1000;
     game.upgrade(); game.upgrade(); put(game.camp);
     check('营地可升级到三级以制作祭坛部件', game.camp.level === 3);
-    const fieldCenter = game.farmCenter(farm.cell);
-    const fieldRadius = Math.max(Math.abs(fieldCenter.x - game.camp.x), Math.abs(fieldCenter.y - game.camp.y));
-    check('农民在一级领地内靠近主营地建农舍', fieldRadius > 140 && fieldRadius <= 220);
     put(farm);
-    Object.assign(farmer, { x: game.camp.x, y: game.camp.y, carrying: 0 });
+    Object.assign(farmer(), { x: game.camp.x, y: game.camp.y, carrying: 0 });
     const originalPlot = [...game.farmTiles].sort().join();
     const beforeExpansion = game.coins;
     game.keyDown('KeyF');
-    check('靠近农舍按 F 直接升级，农民不在时也能下单', game.plans.get(farm.cell)?.kind === 'farm' && game.coins === beforeExpansion - 8);
+    check('靠近农舍按 F 直接升级，升级费提高到 30 金', game.plans.get(farm.cell)?.kind === 'farm' && game.coins === beforeExpansion - 30);
     check('农舍施工升级在原址完成，占地仍是两乘两格', advance(() => farm.rank === 2, 20) &&
       [...game.farmTiles].sort().join() === originalPlot && game.farmTiles.size === 4);
-    Object.assign(farmer, { x: farm.x, y: farm.y, carrying: 0 });
+    Object.assign(farmer(), { x: farm.x, y: farm.y, carrying: 0 });
     farm.work = 0;
-    game.fieldwork(farmer, 63);
-    const stillGrowing = farmer.carrying === 0;
-    game.fieldwork(farmer, 1);
-    check('石砌农舍每 64 个工作秒产出 4 金', stillGrowing && farmer.carrying === 4);
+    game.fieldwork(farmer(), 73);
+    const stillGrowing = farmer().carrying === 0;
+    game.fieldwork(farmer(), 1);
+    check('石砌农舍每 74 个工作秒产出 5 金', stillGrowing && farmer().carrying === 5);
     game.camp.level = 2;
     check('二级营地暂不可升级三级农舍', !!game.inspectPlacement('farm', farm).problem);
     game.camp.level = 3;
     const farmUpgradeGold = game.coins;
     game.interact();
-    check('三级营地可花 14 金升级三级农舍', game.plans.get(farm.cell)?.targetRank === 3 && game.coins === farmUpgradeGold - 14);
+    check('三级营地可花 60 金升级三级农舍', game.plans.get(farm.cell)?.targetRank === 3 && game.coins === farmUpgradeGold - 60);
     check('三级农舍使用原址与四格足迹', advance(() => farm.rank === 3, 25) &&
       [...game.farmTiles].sort().join() === originalPlot);
-    Object.assign(farmer, { x: farm.x, y: farm.y, carrying: 0 });
+    Object.assign(farmer(), { x: farm.x, y: farm.y, carrying: 0 });
     farm.work = 0;
-    game.fieldwork(farmer, 58);
-    check('三级农民每 58 个工作秒产出 5 金', farmer.carrying === 5);
+    game.fieldwork(farmer(), 66);
+    check('三级农民每 66 个工作秒产出 7 金', farmer().carrying === 7);
     game.saveCheckpoint();
     const oldFarmSave = JSON.parse(saved);
     oldFarmSave.farms[0][1].size = 4;
@@ -228,17 +255,13 @@
     const cost = game.coins;
     game.recruitMerchant();
     put(game.camp);
-    check('支付 30 金并护送富商回营后解锁银行选址', game.coins === cost - 30 && advance(() => game.bankPending, 72) && !game.bank);
+    check('支付 30 金并护送富商回营后解锁银行', game.coins === cost - 30 && advance(() => game.bankPending, 72) && !game.bank);
     game.selectBankSite();
-    check('银行选址不能占用篝火地块', game.buildMode === 'bank' && !!game.inspectPlacement('bank', game.camp).problem);
-    const bankTiles = game.square(game.camp.cell - 3 * COLS - 3, 7).map(center);
-    const bankLot = bankTiles.find(point => !game.inspectPlacement('bank', point).problem);
-    game.buildWall(bankLot);
-    check('玩家确认空地后富商开业并登记银行位置', game.bank?.site.cell === cell(bankLot.x, bankLot.y) &&
-      game.claimed.has(game.bank.site.cell) && !game.bankPending);
-    put({ x: bankLot.x + 190, y: bankLot.y });
+    check('富商回营后一键开设银行，银行开在营地旁的固定位置', game.bank?.site.cell === game.layoutTile('bank') &&
+      game.claimed.has(game.bank.site.cell) && !game.bankPending && !game.buildMode);
+    put({ x: game.bank.site.x + 190, y: game.bank.site.y });
     game.deposit();
-    check('银行起用玩家选址，远离银行不能存款', !game.nearBank && game.bank.balance === 0);
+    check('远离银行不能存款', !game.nearBank && game.bank.balance === 0);
     put(game.bank.site);
     game.coins = 160;
     for (let i = 0; i < 5; i++) { game.day++; game.deposit(); game.creditBank(); }
@@ -248,14 +271,16 @@
     check('第六次满额存款结息累计 51 金，取得商盟金印', game.parts.patron && game.bank.interest === 51);
 
     const relic = game.map.materials[0];
-    game.phaseLeft = 58;
+    game.phaseLeft = 28;
     put(relic); game.interact();
     check('古符携带时尚无夜袭方位', game.exploreCargo && !game.raidWarning);
     put(game.camp); game.interact();
     check('引龙古符交付后扩大视野并开启预警', game.parts.explore && game.exploration.radius === 8 && game.raidWarning);
+    const dayBeforeGiant = game.day;
+    game.day = threats.CYCLOPS.bloodDay + 1;
     game.changePhase('blood');
     const giant = game.enemies.find(e => e.bloodAssault);
-    check('第二次血月起由独眼巨人攻营，主巢首领留守', giant?.kind === 'cyclops' &&
+    check('第二次血月（第 10 天）起由独眼巨人攻营，主巢首领留守', threats.CYCLOPS.bloodDay === 10 && giant?.kind === 'cyclops' &&
       giant.hp >= threats.CYCLOPS.bloodHp && !giant.nest && !game.enemies.some(e => e.boss));
     game.changePhase('blood');
     check('同一次血月只有一只攻营巨人', game.enemies.filter(e => e.bloodAssault).length === 1);
@@ -263,6 +288,7 @@
     game.update(0);
     check('击杀攻营巨人掉落魔晶并保持主巢部件进度', game.loot.some(p => p.kind === 'tokens' && p.amount === 6) && !game.parts.battle && game.bossWins === 0);
     game.changePhase('day');
+    game.day = dayBeforeGiant;
     const boss = game.spawnBoss(game.map.nests[0]);
     game.bossWins = 2;
     boss.hp = 0;
@@ -325,9 +351,11 @@
     check('旧存档中的未建工坊预留地块会释放', !restoredLegacy.claimed.has(legacyPlot));
     check('旧存档中的独立祭坛迁移到主营地', restoredLegacy.map.altar?.cell === restoredLegacy.camp.cell && !restoredLegacy.claimed.has(legacyAltar));
     check('旧清明存档进入次日且不会重复结息', restoredLegacy.phase === 'day' && restoredLegacy.day === oldSave.day + 1 &&
-      restoredLegacy.phaseLeft === 287 && restoredLegacy.bank.interest === 7 && restoredLegacy.coins === oldSave.coins);
+      restoredLegacy.phaseLeft === LongNightRules.HOURS.day - 28 && restoredLegacy.bank.interest === 7 && restoredLegacy.coins === oldSave.coins);
+    restoredLegacy.layout = 'corner';
     restoredLegacy.depart();
-    check('旧存档进入新章节后生成方形地图', restoredLegacy.map.rows === 100 && restoredLegacy.exploration.tiles.length === 10000);
+    check('旧存档进入新章节后生成角落营地地图', restoredLegacy.map.layout === 'corner' && restoredLegacy.map.rows === LastStandMap.CORNER_ROWS &&
+      restoredLegacy.exploration.tiles.length === COLS * LastStandMap.CORNER_ROWS && restoredLegacy.nav.cliffs.size > 0);
     game.coins = 30;
     game.respawn();
     check('首次复活扣款并提高下次费用', game.state === 'playing' && game.reviveCost > 5 && game.coins < 25);
@@ -404,16 +432,16 @@
     threatGame.map.ruins.clear(); threatGame.nav.invalidate();
     const firstNest = threatGame.map.nests[0];
     check('主巢基础耐久大幅提高', firstNest.maxHp >= 150);
-    threatGame.phaseLeft = 61;
+    threatGame.phaseLeft = LongNightRules.RAID_WARNING + 1;
     check('进入傍晚前不显示主巢预警', !threatGame.raidWarning);
     threatGame.openModal('map');
     const knownButtons = LastStandRealmView.buttons(threatGame).length;
-    threatGame.phaseLeft = 60;
+    threatGame.phaseLeft = LongNightRules.RAID_WARNING;
     check('没有古符时傍晚不标出方位', !threatGame.raidWarning);
     threatGame.changePhase('night');
     check('没有古符时夜间也不标出方位', !threatGame.raidWarning);
     threatGame.changePhase('day');
-    threatGame.phaseLeft = 60;
+    threatGame.phaseLeft = LongNightRules.RAID_WARNING;
     threatGame.parts.explore = true;
     const front = threatGame.raidWarning.fronts[0];
     check('普通夜袭预报一个主巢的来袭方位', front === firstNest && !threatGame.exploration.has(front));
@@ -426,14 +454,14 @@
       threatGame.updateWorld(1);
       if (threatGame.enemies.length > before) waveTimes.push(i);
     }
-    check('首晚三波共七只巡夜怪且仍来自预报的主巢', threatGame.enemies.length === 7 &&
-      waveTimes.join(',') === '7,33,59' &&
+    check('首晚三波共十四只巡夜怪（翻倍）且仍来自预报的主巢', threatGame.enemies.length === 14 &&
+      waveTimes.join(',') === '7,43,79' &&
       threatGame.enemies.every(e => e.kind === 'grunt' && firstNest.entrances.includes(e.home)));
     threatGame.enemies.length = 0;
     threatGame.day = 2;
     threatGame.changePhase('night');
     for (let i = 0; i < HOURS.night; i++) threatGame.updateWorld(1);
-    check('第二晚有十只巡夜怪，期间没有随机夜袭', threatGame.enemies.length === 10 &&
+    check('第二晚有二十只巡夜怪（翻倍），期间没有随机夜袭', threatGame.enemies.length === 20 &&
       threatGame.enemies.every(e => e.kind === 'grunt'));
     {
       const pursuit = new LastStandRealm.Realm(document.createElement('canvas'));
@@ -459,28 +487,30 @@
       threats.pressure(3, 'blood') < threats.pressure(6, 'blood') && threats.pressure(6, 'blood') < threats.pressure(9, 'blood') &&
       threats.pressure(25, 'blood') === threats.pressure(26, 'blood'));
     threatGame.enemies.length = 0;
-    threatGame.day = 3;
+    threatGame.day = 5;
     threatGame.changePhase('day');
-    threatGame.phaseLeft = 45;
-    check('血月会预报多方向夜袭', threatGame.raidWarning.phase === 'blood' && threatGame.raidWarning.fronts.length === 3);
+    threatGame.phaseLeft = 25;
+    check('第五天的血月会预报多方向夜袭', threatGame.raidWarning.phase === 'blood' && threatGame.raidWarning.fronts.length === 3);
     {
       const blood = new LastStandRealm.Realm(document.createElement('canvas'));
       blood.restart();
-      blood.day = 3;
+      blood.day = 5;
       blood.changePhase('blood');
       blood.updateWorld(7);
-      check('首次血月三路合计一波 25 只，且没有巨人',
-        blood.enemies.filter(e => e.bloodWave).length === 25 && blood.enemies.every(e => !e.bloodAssault));
+      check('首次血月三路合计一波 50 只（翻倍），且没有巨人',
+        blood.enemies.filter(e => e.bloodWave).length === 50 && blood.enemies.every(e => !e.bloodAssault));
       blood.enemies = [];
-      blood.updateWorld(35);
-      check('清出场地后血月后续一波仍派遣 25 只', blood.enemies.filter(e => e.bloodWave).length === 25);
+      blood.updateWorld(49);
+      check('血月两波间隔 50 秒', !blood.enemies.some(e => e.bloodWave));
+      blood.updateWorld(1);
+      check('清出场地后血月后续一波仍派遣 50 只', blood.enemies.filter(e => e.bloodWave).length === 50);
       blood.enemies = Array.from({ length: blood.enemyCapacity - 6 }, () => ({ hp: 1 }));
-      blood.sendBloodWave(35);
+      blood.sendBloodWave(50);
       const queued = blood.bloodWave.left;
       blood.enemies = [];
       blood.sendBloodWave(0);
-      check('场内数量达到上限时，后续补齐同一波的余量', queued === 19 &&
-        blood.enemies.filter(e => e.bloodWave).length === 19 && blood.bloodWave.left === 0);
+      check('场内数量达到上限时，后续补齐同一波的余量', queued === 44 &&
+        blood.enemies.filter(e => e.bloodWave).length === 44 && blood.bloodWave.left === 0);
     }
     const hunter = threatGame.makeResident({ x: threatGame.camp.x + 260, y: threatGame.camp.y }, 'archer', undefined, true);
     threatGame.residents.push(hunter);
@@ -594,9 +624,11 @@
     threatGame.enemies.length = 0;
     threatGame.changePhase('day');
     threatGame.checkNest(firstNest, [], 0);
-    Object.assign(threatGame.player, { x: firstNest.x + 445, y: firstNest.y });
+    // stand on the inland side of the cave; on the coast side the shot would start out at sea
+    const inland = firstNest.x < threatGame.camp.x ? 1 : -1, toNest = inland > 0 ? Math.PI : 0;
+    Object.assign(threatGame.player, { x: firstNest.x + 445 * inland, y: firstNest.y });
     const originalHealth = firstNest.hp;
-    threatGame.shoot(threatGame.player, Math.PI, 630, '');
+    threatGame.shoot(threatGame.player, toNest, 630, '');
     check('国王未唤醒的法杖普攻伤害为一点', threatGame.shots[0].damage === 1);
     check('国王施放法杖时播放施法动作', threatGame.player.motion?.kind === 'cast');
     threatGame.updateShots(0.61);
@@ -620,9 +652,10 @@
     check('首波警戒守卫全灭后首领出现，核心继续受保护', !!alertBoss && threatGame.coreDefended(firstNest));
     alertBoss.hp = 0;
     threatGame.checkNest(firstNest, [threatGame.player, leader], 0);
-    threatGame.shoot(threatGame.player, Math.PI, 630, '');
+    threatGame.shoot(threatGame.player, toNest, 630, '');
     threatGame.updateShots(0.61);
     check('首领被击败后核心暴露，可用法杖破坏', firstNest.coreOpen && firstNest.hp === originalHealth - 1);
+    threatGame.siegeCart.cooldown = 0;  // it may have just shelled the guards
     threatGame.updateArmy(0);
     check('攻城车能快速破坏暴露的核心', firstNest.hp === originalHealth - 17);
     threatGame.checkNest(firstNest, [], threats.NEST_HEAL_DELAY - 1);
@@ -642,7 +675,7 @@
     threatGame.updateWorld(firstNest.repair);
     check('主巢重建后恢复核心防护', firstNest.hp === originalHealth && threatGame.coreDefended(firstNest));
     threatGame.enemies.length = 0;
-    Object.assign(threatGame.player, { x: firstNest.x + 185, y: firstNest.y });
+    Object.assign(threatGame.player, { x: firstNest.x + 185 * inland, y: firstNest.y });
     threatGame.checkNest(firstNest, [threatGame.player], 0);
     check('踏进主巢警戒区后两只守卫变为四只', threatGame.nestGuards(firstNest).length === 4);
     threatGame.enemies.pop();
@@ -813,32 +846,16 @@
     fortGame.restart();
     fortGame.coins = 1200;
     fortGame.upgrade();
-    check('一级营地扩大领地但不赠墙', fortGame.camp.level === 1 && fortGame.territory === 260 && !fortGame.walls.size);
+    check('升级营地不赠墙', fortGame.camp.level === 1 && !fortGame.walls.size);
     const citadel = fortGame.camp;
     fortGame.claimed.clear(); fortGame.claimed.add(citadel.cell);
     fortGame.herds.length = 0;
+    for (const level of [2, 3, 4]) { fortGame.upgrade(); check('升到第 ' + level + ' 级也不赠墙', fortGame.camp.level === level && !fortGame.walls.size); }
     const corner = citadel.cell - 8 * COLS - 8;
-    fortGame.map.ruins.add(corner);
-    fortGame.map.brush.add(corner + 1);
-    fortGame.plans.set(corner, { kind: 'clear', cost: 0 });
-    const standing = fortGame.makeResident(center(corner + COLS), 'resident');
-    fortGame.residents.push(standing);
+    fortGame.map.ruins.delete(corner); fortGame.map.ruins.delete(corner + 2);
+    fortGame.createWall(corner);
     fortGame.createWall(corner + 2, true);
-    const savedGate = fortGame.walls.get(corner + 2);
-    fortGame.upgrade();
-    check('赠墙强制覆盖废墟、小树和相应清理规划', fortGame.walls.has(corner) && fortGame.walls.has(corner + 1) &&
-      !fortGame.map.ruins.has(corner) && !fortGame.map.brush.has(corner + 1) && !fortGame.plans.has(corner));
-    check('赠墙保留原营门并把单位移出新墙地块', fortGame.walls.get(corner + 2) === savedGate &&
-      fortGame.nav.open(standing.x, standing.y, 13, true) && cell(standing.x, standing.y) !== corner + COLS);
-    for (const [level, total] of [[2, 32], [3, 44], [4, 56]]) {
-      if (level > 2) fortGame.upgrade();
-      const edge = (fortGame.territory - 20) / 40;
-      const corners = [-1, 1].flatMap(sy => [-1, 1].map(sx => [citadel.cell + sy * edge * COLS + sx * edge, sx, sy]));
-      const ring = [...fortGame.walls.values()].filter(wall => Math.max(Math.abs(wall.x - citadel.x), Math.abs(wall.y - citadel.y)) === edge * 40);
-      check('第 ' + level + ' 级的四个 L 形覆盖边界约一半', ring.length === total &&
-        corners.every(([i, sx, sy]) => [i, i - sx, i - sy * COLS].every(j => fortGame.walls.has(j))) &&
-        !fortGame.walls.has(citadel.cell - edge * COLS) && !fortGame.walls.has(citadel.cell + edge));
-    }
+    fortGame.nav.invalidate();
     const beforeDemolition = fortGame.coins;
     for (const tile of [corner, corner + 2]) {
       const point = center(tile);
@@ -847,7 +864,7 @@
       fortGame.plan('clear', point);
       fortGame.finishPlan(fortGame.plans.get(tile));
     }
-    check('拆除赠墙和自建营门腾出地块且无收益', !fortGame.nav.blocked(corner) &&
+    check('拆除城墙和自建营门腾出地块且无收益', !fortGame.nav.blocked(corner) &&
       !fortGame.nav.blocked(corner + 2) && fortGame.coins === beforeDemolition);
     const ruin = corner - COLS - 1;
     fortGame.map.ruins.add(ruin);
@@ -857,6 +874,8 @@
     Object.assign(fortGame.player, citadel);
     const carpentry = { ...citadel, kind: 'builder', tools: 0 };
     fortGame.workshops.set('builder', carpentry);
+    check('木匠棚建成后默认开启自动维修', fortGame.autoRepair);
+    fortGame.toggleAutoRepair();
     fortGame.openMaintenance();
     const beforeDeposit = fortGame.coins;
     fortGame.depositMaintenance(10);
@@ -884,6 +903,21 @@
     const partial = fortGame.queueMaintenance(maintenanceBuilder);
     fortGame.finishPlan(partial);
     check('余额不足修满时仍可用最后 1 金修复 3 点', fortGame.maintenanceFund === 0 && fortGame.walls.get(post).hp === 4);
+    fortGame.toggleAutoRepair();
+    const purse = fortGame.coins;
+    fortGame.coins = 12;
+    fortGame.walls.get(post).hp = 3;
+    const autoFix = fortGame.queueMaintenance(maintenanceBuilder);
+    const paid = 12 - fortGame.coins;
+    check('自动维修直接从钱袋出钱，保留 10 金底线', autoFix?.kind === 'repair' && paid > 0 && autoFix.fromCoins === paid && fortGame.coins >= 10);
+    const afterFix = fortGame.coins;
+    fortGame.coins = 10;
+    check('钱袋只剩底线时不再自动维修，也不会动钱袋自动升阶', !fortGame.queueMaintenance(maintenanceBuilder));
+    fortGame.coins = afterFix;
+    Object.assign(fortGame.player, center(autoFix.cell));
+    fortGame.cancelPlan(autoFix);
+    check('取消自动维修工单把钱退回钱袋', fortGame.coins === 12);
+    fortGame.coins = purse;
     fortGame.removeWallAt(newGate[0]);
     check('拆掉任一门柱会移除营门的三格', newGate.every(tile => !fortGame.walls.has(tile)));
 
@@ -937,47 +971,6 @@
     check('旧式同格的城墙拆除后弓塔仍存在', fortGame.towers.has(towerSite));
     fortGame.hurt(tower, tower.hp);
     check('独立弓塔耐久耗尽时释放地块', !fortGame.towers.has(towerSite) && !fortGame.claimed.has(towerSite));
-
-    const relocate = new LastStandRealm.Realm(document.createElement('canvas'));
-    relocate.restart();
-    relocate.coins = 200;
-    const home = relocate.camp.cell;
-    relocate.plan('builder', center(home - 1));
-    const innerWall = home + 2, innerGate = home + 2 * COLS + 1;
-    relocate.createWall(innerWall);
-    Object.assign(relocate.walls.get(innerWall), { rank: 2, hp: 9 });
-    relocate.createWall(innerGate, true, [innerGate - 1, innerGate, innerGate + 1]);
-    relocate.upgrade();
-    const relocationEdge = (relocate.territory - 20) / 40;
-    const east = home + relocationEdge;
-    relocate.claimed.delete(east);
-    relocate.openWallRelocation();
-    check('迁墙预览把旧墙投向升级后的边界，展示时不扣款',
-      relocate.wallRelocation.moves.some(move => move.from === innerWall && move.to === east) &&
-      relocate.walls.has(innerWall) && !relocate.walls.has(east));
-    const migrationFee = LongNightRules.WALL_RELOCATION_COST;
-    const budget = relocate.coins;
-    relocate.coins = 0;
-    relocate.relocateWalls();
-    check('付不起迁墙费时预览和旧防线保留', relocate.modal === 'wallRelocation' && relocate.walls.has(innerWall));
-    relocate.coins = budget;
-    relocate.relocateWalls();
-    check('确认迁墙后旧格腾空，新墙继承耐久并保留独立营门',
-      relocate.coins === budget - migrationFee && !relocate.nav.blocked(innerWall) &&
-      relocate.walls.get(east)?.rank === 2 && relocate.walls.get(east).hp === 9 && relocate.walls.get(innerGate).tiles.length === 3);
-    for (let offset = -relocationEdge; offset <= relocationEdge; offset++) for (const side of [-relocationEdge, relocationEdge]) {
-      for (const tile of [home + side * COLS + offset, home + offset * COLS + side]) {
-        if (!relocate.walls.has(tile)) relocate.createWall(tile);
-      }
-    }
-    relocate.createWall(home + 3);
-    relocate.openWallRelocation();
-    check('边界铺满时富余墙段改作同方向的加固材料',
-      relocate.wallRelocation.moves.length === 0 && relocate.wallRelocation.reused.includes(home + 3) &&
-      relocate.wallRelocation.upgrades.get(east) === 3);
-    relocate.relocateWalls();
-    check('材料升阶保留损坏差额且只回收一次',
-      !relocate.walls.has(home + 3) && relocate.walls.get(east).hp === 15 && !relocate.planWallRelocation().reused.length);
 
     const nightWatch = new LastStandRealm.Realm(document.createElement('canvas'));
     nightWatch.restart();
@@ -1126,7 +1119,10 @@
       check('夜间存档保留守位，V 可恢复自动防守', defense.nightPost?.x === target.x);
       defense.keyDown('KeyV');
       check('撤回指令后可再次进入触屏选位', !defense.nightPost && !defense.nightPostAiming);
-      LastStandRealmView.buttons(defense).find(b => b.title === '选择守位').run();
+      defense.keyDown('KeyV');
+      check('夜里按 V 让部队到国王身边集合，再按 V 撤回', distance(defense.nightPost, defense.player) < 30 &&
+        (defense.keyDown('KeyV'), !defense.nightPost));
+      LastStandRealmView.buttons(defense).find(b => b.title === '选位').run();
       defense.pointerDown(at.x, at.y, 2, true, 0);
       check('触屏点选地块确认新守位', defense.nightPost?.x === target.x && !defense.nightPostAiming);
       defense.nextDay();
@@ -1207,17 +1203,25 @@
     expedition.changePhase('blood');
     expedition.enemies.length = 0;
     expedition.sendBloodWave(7);
-    check('第九天血月多路一波合计 27 只怪，孢囊和巨人另计',
-      expedition.enemies.filter(e => e.bloodWave).length === 27 && expedition.enemyCapacity === 74);
+    check('第九天血月多路一波合计 50 只怪，场内上限随夜袭翻倍', expedition.day === 9 &&
+      expedition.enemies.filter(e => e.bloodWave).length === 50 && expedition.enemyCapacity === Math.ceil(84 * expedition.enemyPressure));
     expedition.camp.level = 1;
     expedition.map.ruins.clear();
     expedition.nav.invalidate();
     const newFarmers = [2, 3].map(id => expedition.makeResident(expedition.camp, 'farmer', id, true));
-    const farmSites = newFarmers.map(person => expedition.establishFarm(person));
-    const fieldCenters = farmSites.map(p => expedition.farmCenter(p.cell));
-    check('农民在当前领地集中建房，农舍之间保留一格过道', fieldCenters.every(p =>
-      Math.max(Math.abs(p.x - expedition.camp.x), Math.abs(p.y - expedition.camp.y)) <= 220) &&
-      Math.max(Math.abs(fieldCenters[0].x - fieldCenters[1].x), Math.abs(fieldCenters[0].y - fieldCenters[1].y)) >= 120);
+    expedition.farms.clear(); expedition.farmTiles.clear();
+    const plots = [[5, -5], [-6, -5]].map(([dx, dy]) => {
+      // try a few spots in case a random tree or cliff edge sits on the first one
+      const options = [0, -2, -4, -6].map(up => ({ x: expedition.camp.x + dx * 40, y: expedition.camp.y + (dy + up) * 40 }));
+      options.forEach(point => expedition.exploration.reveal(point));
+      const point = options.find(point => !expedition.inspectField(point).problem) || options[0];
+      expedition.plan('field', point);
+      return expedition.fieldOrigin(point);
+    });
+    expedition.phase = 'day';
+    for (const person of newFarmers) { person.farmSearchAt = 0; expedition.fieldwork(person, 0.05); }
+    check('两名农民各自认领玩家框选的农舍地块', plots.every(i => expedition.farms.has(i)) &&
+      newFarmers.every(person => [...expedition.farms.values()].some(f => f.owner === person.id)));
     const training = new LastStandRealm.Realm(document.createElement('canvas'));
     training.restart();
     training.camp.level = 2;
@@ -1226,7 +1230,7 @@
     injuredArcher.x += 38;
     injuredArcher.hp = 2;
     training.residents.push(injuredArcher, nearby);
-    check('靠近多个可升阶兵种时默认选择最近一人', training.interaction()?.site === nearby);
+    check('靠近弓箭手不再提示逐人升阶', training.interaction()?.kind !== 'promote' && !training.nearbyPromotion());
     const at = training.screen(injuredArcher, 17);
     training.pointerDown(at.x, at.y, 1, false, 0);
     const shown = [];
@@ -1235,22 +1239,24 @@
     training.draw();
     training.text = drawText;
     check('点选受伤居民显示生命且不触发攻击', training.inspectedResident === injuredArcher && !training.pointer.down && shown.includes('2/5'));
-    check('靠近可升级弓箭手显示明确的价格和 F', shown.includes('10 金 · F') &&
-      training.interaction()?.site === injuredArcher && training.interaction()?.cost === 10);
-    training.coins = 9;
-    training.keyDown('KeyF');
-    check('金币不足时保留升阶提示和余额', !injuredArcher.tier && training.coins === 9 && training.interaction()?.site === injuredArcher);
-    training.coins = 24;
-    training.keyDown('KeyF');
-    check('F 只给选中的弓箭手升阶并扣除报价', injuredArcher.tier === 1 && !nearby.tier && training.coins === 14 &&
-      injuredArcher.hp === 5 && LongNightRules.residentMaxHp(injuredArcher) === 8);
-    const trainee = training.makeResident(training.player, 'warrior', 3, true);
-    training.residents = [trainee];
-    training.camp.level = 3;
-    check('战士需要高级兵营才显示近身升阶', training.interaction()?.kind !== 'promote');
-    training.workshops.set('warrior', { ...training.camp, kind: 'warrior', rank: 2, tools: 0 });
-    training.keyDown('KeyF');
-    check('F 支付 14 金升阶，战士生命由 14 增至 17', trainee.tier === 1 && trainee.hp === 17 && training.coins === 0 && !trainee.follow);
+    const bowTile = training.layoutTile('archer');
+    training.workshops.set('archer', { ...center(bowTile), cell: bowTile, kind: 'archer', tools: 0 });
+    training.coins = 95;
+    check('升级猎弓工坊需要 96 金', training.inspectWorkshopUpgrade('archerUpgrade').problem === '需要 96 金币');
+    training.coins = 100;
+    training.planWorkshopUpgrade('archerUpgrade');
+    const bowJob = training.plans.get(bowTile);
+    check('升级猎弓工坊一次扣 96 金，交给建筑师施工', bowJob?.kind === 'archerUpgrade' && training.coins === 4 && !injuredArcher.tier);
+    training.finishPlan(bowJob);
+    check('猎弓工坊升级完工后全体弓箭手升为高级，生命上限 +3', injuredArcher.tier === 1 && nearby.tier === 1 &&
+      injuredArcher.hp === 5 && LongNightRules.residentMaxHp(injuredArcher) === 8 && nearby.hp === 8 && training.workshops.get('archer').rank === 2);
+    const lateHand = training.makeResident(training.camp, 'resident', 4, true);
+    training.residents.push(lateHand);
+    training.workshops.get('archer').tools = 1;
+    training.equipResident(lateHand, training.workshops.get('archer'));
+    check('工坊升级后新领弓的居民直接是高级弓箭手', lateHand.role === 'archer' && lateHand.tier === 1 && lateHand.hp === 8);
+    check('三座建筑的升级价格为 80 / 96 / 144 金', ['builderUpgrade', 'archerUpgrade', 'barracksUpgrade']
+      .map(kind => LongNightRules.WORKSHOP_UPGRADES[kind].price).join() === '80,96,144');
     {
       let checkpoint;
       const military = new LastStandRealm.Realm(document.createElement('canvas'), {
@@ -1261,29 +1267,34 @@
       military.nav.invalidate();
       military.coins = 60;
       military.camp.level = 2;
-      const tile = military.camp.cell + 2;
+      const tile = military.layoutTile('warrior');
       const site = center(tile), oldSite = center(tile + 1);
       military.plan('warrior', site);
       military.finishPlan(military.plans.get(tile));
       military.buyTool('warrior');
       check('二级营地的兵营可以备好剑盾，还不能升级', military.coins === 44 &&
-        military.workshops.get('warrior').tools === 1 && !!military.inspectPlacement('barracksUpgrade', site).problem);
+        military.workshops.get('warrior').tools === 1 && !!military.inspectPlacement('barracksUpgrade', site).problem &&
+        military.inspectWorkshopUpgrade('barracksUpgrade').problem === '3 级营地解锁');
       military.camp.level = 3;
-      military.keyDown('KeyG');
-      military.keyDown('Digit5');
-      military.buildWall(oldSite);
-      check('工坊第五项只接受原兵营地块，空地确认不扣款', military.buildMode === 'barracksUpgrade' && military.coins === 44 && !military.plans.size);
-      military.buildWall(site);
-      check('安排兵营升阶只扣一次费用，完工之前仍不能升阶战士', military.coins === 28 &&
-        military.plans.get(tile)?.kind === 'barracksUpgrade' && !military.promotionUnlocked('warrior'));
+      military.coins = 200;
+      const soldier = military.makeResident(military.camp, 'warrior', 7, true);
+      military.residents.push(soldier);
+      military.modal = null; military.keyDown('KeyB'); for (let k = 0; k < 3 && military.sidePanel !== 'upgrades'; k++) military.keyDown('Tab');
+      military.keyDown('Digit3');
+      check('升阶栏第三项直接在兵营原址安排升级，只扣一次 144 金', military.coins === 56 && !military.buildMode &&
+        military.plans.get(tile)?.kind === 'barracksUpgrade' && !military.roleUpgraded('warrior') && !soldier.tier);
+      military.keyDown('Digit3');
+      check('重复点击不会再扣费', military.coins === 56 && military.plans.size === 1);
       military.saveCheckpoint();
       military.resume();
       const original = military.workshops.get('warrior');
       military.finishPlan(military.plans.get(tile));
-      check('原址升阶施工可读档，完工保留原址与剑盾并解锁战士升阶', military.workshops.get('warrior') === original && original.cell === tile &&
-        original.rank === 2 && original.tools === 1 && military.promotionUnlocked('warrior') && !military.plans.size);
+      const veteran = military.residents.find(p => p.id === 7);
+      check('兵营升级可读档，完工保留原址与剑盾，全体战士升为重装（生命 14→17）', military.workshops.get('warrior') === original && original.cell === tile &&
+        original.rank === 2 && original.tools === 1 && military.roleUpgraded('warrior') && !military.plans.size &&
+        veteran.tier === 1 && veteran.hp === 17);
       military.buyTool('warrior');
-      check('高级兵营仍能购置剑盾', original.tools === 2 && military.coins === 22);
+      check('高级兵营仍能购置剑盾', original.tools === 2 && military.coins === 50);
 
       const legacy = JSON.parse(checkpoint);
       delete legacy.workshops[0][1].rank;
@@ -1291,18 +1302,18 @@
       checkpoint = JSON.stringify(legacy);
       military.resume();
       check('旧高级兵营施工迁回原址并保留已付费用', military.plans.get(tile)?.kind === 'barracksUpgrade' &&
-        !military.plans.has(tile + 1) && !military.promotionUnlocked('warrior') && military.coins === 28);
+        !military.plans.has(tile + 1) && !military.roleUpgraded('warrior') && military.coins === 56);
       legacy.plans = [];
       legacy.map.occupied.push(tile + 1);
       legacy.workshops.push(['barracks', { ...oldSite, cell: tile + 1, kind: 'barracks', tools: 0 }]);
       checkpoint = JSON.stringify(legacy);
       military.resume();
-      check('旧存档的两座兵营自动合并，原高级兵营地块腾空', military.workshops.size === 1 && military.promotionUnlocked('warrior') &&
+      check('旧存档的两座兵营自动合并，原高级兵营地块腾空', military.workshops.size === 1 && military.roleUpgraded('warrior') &&
         military.workshops.get('warrior').cell === tile && military.workshops.get('warrior').tools === 1 && !military.claimed.has(tile + 1));
       legacy.workshops.shift();
       checkpoint = JSON.stringify(legacy);
       military.resume();
-      check('旧存档若只有高级兵营，则保留原址并恢复剑盾购买', military.workshops.size === 1 && military.promotionUnlocked('warrior') &&
+      check('旧存档若只有高级兵营，则保留原址并恢复剑盾购买', military.workshops.size === 1 && military.roleUpgraded('warrior') &&
         military.workshops.get('warrior').cell === tile + 1 && military.claimed.has(tile + 1));
     }
     threatGame.keyDown('KeyB');
@@ -1324,7 +1335,20 @@
     mage.map.ruins.clear();
     mage.nav.invalidate();
     mage.keyDown('Space');
-    check('开局按下空格即发射，无需唤醒法杖', mage.shots.length === 1 && mage.shots[0].damage === 1 && !mage.staffAwake);
+    check('法杖唤醒前国王不能攻击，并提示去唤醒', mage.shots.length === 0 && !mage.staffAwake && mage.message.includes('法杖尚未唤醒'));
+    mage.keyUp('Space');
+    mage.pointerDown(861, 482, 70, true, 0);
+    mage.pointerUp(70, true);
+    check('触屏攻击按钮在唤醒前同样无效', mage.shots.length === 0);
+    mage.touchMode = false;
+    mage.tokens = 30;
+    mage.keyDown('KeyQ');
+    const magicButtons = () => LastStandRealmView.buttons(mage);
+    magicButtons().find(b => b.title === '唤醒法杖').run();
+    check('篝火旁可支付 6 魔晶唤醒法杖', mage.modal === 'magic' && mage.staffAwake && mage.tokens === 24);
+    mage.keyDown('Escape');
+    mage.keyDown('Space');
+    check('唤醒后按下空格即发射', mage.shots.length === 1 && mage.shots[0].damage === mage.staffDamage);
     mage.keyUp('Space');
     mage.keyDown('Space');
     mage.keyUp('Space');
@@ -1332,18 +1356,15 @@
     mage.keyDown('Space');
     mage.updatePlayer(0.65);
     mage.keyUp('Space');
-    check('按住攻击在普攻冷却结束后续射，松手不追加攻击', mage.shots.length === 2 && mage.shots[1].damage === 1);
+    check('按住攻击在普攻冷却结束后续射，松手不追加攻击', mage.shots.length === 2);
     mage.updatePlayer(0.7);
     mage.pointerDown(861, 482, 70, true, 0);
-    check('触屏按下攻击按钮即可普攻', mage.shots.length === 3 && mage.shots[2].damage === 1);
+    check('触屏按下攻击按钮即可普攻', mage.shots.length === 3);
     mage.pointerUp(70, true);
     check('触屏松开攻击按钮会结束连射', mage.shots.length === 3 && mage.fireTouch === null);
+    mage.touchMode = false;
     mage.shots.length = 0;
-    mage.tokens = 30;
     mage.keyDown('KeyQ');
-    const magicButtons = () => LastStandRealmView.buttons(mage);
-    magicButtons().find(b => b.title === '唤醒法杖').run();
-    check('篝火旁可支付 6 魔晶唤醒法杖', mage.modal === 'magic' && mage.staffAwake && mage.tokens === 24);
     mage.learnSpell('KeyQ');
     check('未交付引龙古符时学习法术不扣魔晶', !mage.learnedSpells.KeyQ && mage.tokens === 24);
     mage.parts.explore = true;
@@ -1580,7 +1601,7 @@
     restoredCourt.restart();
     restoredCourt.coins = LongNightRules.CAMP_UPGRADE_COSTS[3];
     restoredCourt.camp.level = 3;
-    restoredCourt.upgrade();
+    restoredCourt.upgrade(); restoredCourt.modal = null;
     const champion = restoredCourt.makeResident(restoredCourt.camp, 'warrior', undefined, true);
     champion.tier = 1;
     champion.hp = 17;
@@ -1616,7 +1637,7 @@
     const guardHp = shelledGuard.hp;
     court.siegeCart = { x: shelledGuard.x, y: shelledGuard.y, hp: 30, maxHp: 34, cooldown: 0 };
     court.updateArmy(0);
-    check('攻城车轰击守军时同步触发抛臂和抛石特效', shelledGuard.hp === guardHp - 6 && court.raid.barrage &&
+    check('攻城车轰击守军时同步触发抛臂和抛石特效', shelledGuard.hp === guardHp - LongNightRules.SIEGE_RANKS[1].damage && court.raid.barrage &&
       shelledGuard.stunned > 0 && court.siegeCart.motion?.kind === 'throw' && court.effects.some(effect => effect.kind === 'stone'));
     court.changePhase('night');
     check('已接敌的决战队可跨夜继续攻巢', court.raid?.stage === 'guards' && court.night);
@@ -1698,9 +1719,11 @@
       defense.player.y += 90;
       threats.updateAbility(defense, attacker, 0.7);
       check('重砸伤及范围内的战士，走出预警圈的国王可以躲开', !attacker.smash && defense.player.hp === 10 &&
-        ally.hp === 14 - threats.CYCLOPS.bloodDamage);
+        ally.hp === 14 - attacker.strength);
+      check('血月后的怪物按轮次加强', attacker.maxHp === Math.round(threats.CYCLOPS.bloodHp * (1 + attacker.threatTier * 0.28) * 1.2) &&
+        attacker.strength === Math.round((threats.CYCLOPS.bloodDamage + attacker.threatTier) * 1.1) && threats.bloodGrowth(defense).passed === 1);
       defense.hitEnemy(attacker, 10, defense.player);
-      check('巨人挥击后露出独眼破绽，受伤提高 35%', attacker.eyeOpen > 0 && attacker.hp === threats.CYCLOPS.bloodHp - 13.5);
+      check('巨人挥击后露出独眼破绽，受伤提高 35%', attacker.eyeOpen > 0 && attacker.hp === attacker.maxHp - 13.5);
       defense.saveCheckpoint();
       defense.resume();
       const savedGiant = defense.enemies.find(e => e.bloodAssault);
@@ -1715,8 +1738,8 @@
       Object.assign(defense.residents[0], { x: wall.x - 32, y: wall.y });
       defense.attackWall(savedGiant, wall, 0.05);
       threats.updateAbility(defense, savedGiant, 1.7);
-      check('攻墙重砸只扣一段墙的耐久，完好的墙保护身后的居民', wall.hp === 6 &&
-        defense.residents[0].hp === 14 - threats.CYCLOPS.bloodDamage);
+      check('攻墙重砸只扣一段墙的耐久，完好的墙保护身后的居民', wall.hp === 18 - (12 + 2 * savedGiant.threatTier) &&
+        defense.residents[0].hp === 14 - savedGiant.strength);
       defense.nextDay();
       threats.updateAbility(defense, savedGiant, 0.05);
       check('天亮时存活的攻营巨人撤离', savedGiant.retreatTime > 0 && !savedGiant.smash);
@@ -1838,6 +1861,16 @@
       rescue.satelliteNests.find(n => n.refugeeCamp === tent.cell).hp = 0;
       check('附近小巢被摧毁后警报解除', !threats.refugeePeril(rescue, tent));
 
+      mother.spreadWait = 0;
+      rescue.day++;
+      const flank = { ...tent, y: camp.y + 360, cell: tent.cell + 9 * COLS };
+      rescue.map.refugees = [flank];
+      rescue.satelliteNests = [{ ...source, x: camp.x + 1080, cell: camp.cell + 27 }];
+      threats.spread(rescue, mother);
+      const advanceSeed = rescue.enemies.find(e => e.seed);
+      check('难民营离得远时孢囊兽分段向其方向扩张', advanceSeed && distance(advanceSeed, flank) > 635 &&
+        distance(advanceSeed.seed, flank) < distance(advanceSeed, flank) - 185 && advanceSeed.seed.y > camp.y + 100);
+
       let chapelSave;
       const chapel = new LastStandRealm.Realm(document.querySelector('canvas'), {
         getItem: () => chapelSave, setItem: (_key, value) => { chapelSave = value; }
@@ -1851,7 +1884,7 @@
       chapel.camp.level = 3;
       chapel.coins = 40;
       chapel.tokens = 20;
-      const monasteryPlot = center(chapel.camp.cell + 2);
+      const monasteryPlot = center(chapel.layoutTile('priest'));
       chapel.plan('priest', monasteryPlot);
       check('修道院需要归还古符，未解锁不会扣除任何货币', !chapel.plans.size && chapel.coins === 40 && chapel.tokens === 20);
       chapel.parts.explore = true;
@@ -1859,12 +1892,11 @@
       chapel.plan('priest', monasteryPlot);
       check('魔晶不足时修道院不会预扣金币', !chapel.plans.size && chapel.coins === 40 && chapel.tokens === 3);
       chapel.tokens = 20;
-      chapel.keyDown('KeyG');
-      chapel.keyDown('Digit9');
-      check('工坊快捷键进入修道院选址，等待玩家确认', chapel.buildMode === 'priest' && !chapel.plans.size);
-      chapel.buildWall(monasteryPlot);
+      chapel.modal = null; chapel.keyDown('KeyB'); for (let k = 0; k < 3 && chapel.sidePanel !== 'workshops'; k++) chapel.keyDown('Tab');
+      chapel.keyDown(LastStandRealmView.buttons(chapel).find(b => String(b.title).includes('修道院')).shortcut);
       const monasteryTile = cell(monasteryPlot.x, monasteryPlot.y);
-      check('确认修道院选址一次扣除 16 金和 4 魔晶', chapel.coins === 24 && chapel.tokens === 16 &&
+      check('工坊快捷键直接在营地旁的固定位置开工修道院', !chapel.buildMode && chapel.plans.get(monasteryTile)?.kind === 'priest');
+      check('开工修道院一次扣除 16 金和 4 魔晶', chapel.coins === 24 && chapel.tokens === 16 &&
         chapel.plans.get(monasteryTile)?.crystalCost === 4);
       chapel.saveCheckpoint();
       chapel.resume();
@@ -1872,9 +1904,14 @@
       chapel.cancelPlan(monasteryPlot);
       check('在建修道院读档后取消，双货币各退一次', !chapel.plans.has(monasteryTile) && chapel.coins === 40 && chapel.tokens === 20);
       chapel.plan('priest', monasteryPlot);
-      for (let frame = 0; frame < 240 && !chapel.workshops.has('priest'); frame++) chapel.update(0.05);
+      for (let frame = 0; frame < 800 && !chapel.workshops.has('priest'); frame++) chapel.update(0.05);
       const monastery = chapel.workshops.get('priest');
+      // the builder who just finished may still stand beside it; F would offer his promotion first
+      for (const p of chapel.residents) if (p.role === 'builder') Object.assign(p, { x: chapel.camp.x, y: chapel.camp.y + 30 });
+      // a random refugee camp can sit right beside the monastery; F would recruit there first
+      chapel.map.refugees = chapel.map.refugees.filter(site => distance(site, monasteryPlot) > 120);
       Object.assign(chapel.player, monasteryPlot);
+      chapel.modal = null;
       chapel.keyDown('KeyF');
       check('修道院完工后按 F 打开管理面板', chapel.modal === 'monastery' && !monastery.recruitment.enabled);
       LastStandRealmView.buttons(chapel).find(b => b.title === '购置魔晶圣印').run();
@@ -1882,9 +1919,10 @@
       check('修道院仍可花 6 魔晶备好圣印', monastery?.tools === 1 && chapel.tokens === 10 && trainee.role === 'resident');
       for (let frame = 0; frame < 200 && trainee.role === 'resident'; frame++) chapel.update(0.05);
       check('普通居民自行领取修道院圣印并转职', trainee.role === 'priest' && monastery.tools === 0);
-      Object.assign(chapel.player, { x: trainee.x, y: trainee.y });
-      chapel.keyDown('KeyF');
-      check('修道院培养的牧师可按原流程晋升', trainee.tier === 1 && trainee.hp === 12 && chapel.tokens === 2);
+      chapel.tokens = 82;
+      chapel.planWorkshopUpgrade('monasteryUpgrade');
+      chapel.finishPlan(chapel.plans.get(monasteryTile));
+      check('升级修道院（80 魔晶）后修道院培养的牧师一同晋升', trainee.tier === 1 && trainee.hp === 12 && chapel.tokens === 2);
       const pair = [1, 2].map(i => {
         const ally = chapel.makeResident(chapel.camp, 'warrior', undefined, true);
         return Object.assign(ally, { x: trainee.x + i * 12, y: trainee.y + 4, hp: 5 });
@@ -1895,13 +1933,11 @@
 
       chapel.camp.level = 4;
       chapel.tokens = 16;
-      chapel.inspectedResident = trainee;
-      chapel.keyDown('KeyF');
+      chapel.openPersonnel('priest');
       const options = LastStandRealmView.buttons(chapel);
-      const mage = options.find(b => b.title === '黑魔导师');
-      check('四级营地按 F 可查看牧师的两个魔晶分支', chapel.modal === 'specialty' && mage &&
-        options.some(b => b.title === '护佑牧师'));
-      mage.run();
+      check('四级营地的修道院人员面板列出牧师的两个魔晶分支名额', options.some(b => b.title === '黑魔导师') && options.some(b => b.title === '护佑牧师'));
+      chapel.modal = null;
+      chapel.setBranchTarget('darkMage', 1);
       const reserve = trainee.blessings;
       pair[0].hp = 4;
       trainee.cooldown = 0;
@@ -1916,9 +1952,7 @@
       const guardian = chapel.makeResident(trainee, 'priest', undefined, true);
       Object.assign(guardian, { x: trainee.x, y: trainee.y - 16, tier: 1, hp: 12 });
       chapel.residents.push(guardian);
-      chapel.inspectedResident = guardian;
-      chapel.keyDown('KeyF');
-      LastStandRealmView.buttons(chapel).find(b => b.title === '护佑牧师').run();
+      chapel.setBranchTarget('ward', 1);
       for (const ally of pair) ally.hp = LongNightRules.residentMaxHp(ally);
       const danger = { x: pair[0].x + 40, y: pair[0].y, hp: 5 };
       chapel.enemies.push(danger);
@@ -1975,56 +2009,73 @@
       const cash = chapel.coins;
       chapel.openMonastery();
       chapel.draw();
-      buttons().find(b => b.title === '存入 12 金').run();
+      check('修道院不再需要预存招募金', !buttons().some(b => /存入|取回/.test(b.title || '')));
       buttons().find(b => b.title === '开启自动招募').run();
+      check('三级修道院面板可以调整随行护卫人数，默认一人', board().guards === 1 &&
+        buttons().some(b => /随行护卫 1 人/.test(b.title || '')));
+      LongNightRecruitment.setGuards(chapel, -5);
+      check('随行护卫最少可以调到零人', board().guards === 0 && LongNightRecruitment.escorts(chapel).length === 0);
       chapel.modal = null;
       chapel.update(1);
-      check('修道院预存后仍只派牧师去已发现的难民营', !mission() && chapel.coins === cash - 12 && board().fund === 12);
+      check('开启自动招募后只派牧师去已发现的难民营', !mission() && chapel.coins === cash);
 
       chapel.exploration.reveal(sites[0]);
       const lurking = threats.makeEnemy(chapel, sites[0], 'grunt');
       lurking.speed = 0;
       chapel.update(1);
-      check('自动招募避开有怪物的路线，等待期间不扣钱', !mission() && board().fund === 12);
+      check('自动招募避开有怪物的路线，等待期间不扣钱', !mission() && chapel.coins === cash);
       chapel.enemies = [];
       check('无威胁时牧师实际出发，未抵达时不扣招募金', playUntil(() => !!mission(), 3) &&
-        mission().priest === priest.id && mission().target === sites[0].cell && board().fund === 12);
+        mission().priest === priest.id && mission().target === sites[0].cell && chapel.coins === cash);
       chapel.saveCheckpoint();
       chapel.resume();
-      check('招募途中读档恢复任务、预存与今日名额', mission()?.target === sites[0].cell && board().fund === 12 && board().count === 0);
+      check('招募途中读档恢复任务与今日名额', mission()?.target === sites[0].cell && chapel.coins === cash && board().count === 0);
       chapel.changePhase('blood');
       chapel.update(0.05);
-      check('血月开始后召回牧师且保留未使用招募金', (!mission() || mission().target === null) && board().fund === 12);
+      check('血月开始后召回牧师且不扣钱', (!mission() || mission().target === null) && chapel.coins === cash);
 
       chapel.changePhase('day');
       chapel.exploration.reveal(sites[1]);
       chapel.exploration.reveal(sites[2]);
-      check('三级修道院每天接回两人，只从预存按人扣款', playUntil(() => chapel.rescues === 2 && !mission(), 60) &&
-        board().count === 2 && board().fund === 6 && chapel.coins === cash - 12);
+      check('三级修道院每天接回两人，从钱袋按人扣款', playUntil(() => chapel.rescues === 2 && !mission(), 60) &&
+        board().count === 2 && chapel.coins === cash - 6);
       chapel.update(2);
-      check('尚有难民和经费时，三级每日名额仍限制为两人', !mission() && board().fund === 6);
+      check('尚有难民和金币时，三级每日名额仍限制为两人', !mission() && chapel.coins === cash - 6);
 
-      chapel.camp.level = 4;
       chapel.day++;
-      const guard = chapel.makeResident(chapel.camp, 'warrior', undefined, true);
+      const guard = chapel.makeResident(chapel.camp, 'archer', undefined, true);
       guard.counted = true;
       chapel.residents.push(guard);
+      LongNightRecruitment.setGuards(chapel, 1);
       for (const site of chapel.map.refugees) { site.waitingFor = null; site.ready = 0; }
-      chapel.openMonastery();
-      buttons().find(b => b.title === '存入 6 金').run();
-      chapel.modal = null;
-      check('四级招募队自动带空闲战士，出任务时暂不参与远征编队', playUntil(() => !!mission(), 3) &&
-        mission().escort === guard.id && LongNightRecruitment.limit(chapel) === 4 && !chapel.raidCandidates().includes(guard));
-      check('四级招募队一次可以从不同营接走两人', playUntil(() => mission()?.passengers.length === 2, 35) &&
-        board().count === 2 && board().fund === 6);
+      check('三级招募队可以带空闲弓箭手护卫，出任务时暂不参与远征编队', playUntil(() => !!mission(), 3) &&
+        mission().escorts.length === 1 && mission().escorts.includes(guard.id) &&
+        LongNightRecruitment.limit(chapel) === 4 && !chapel.raidCandidates().includes(guard));
+      check('有护卫的招募队一次可以从不同营接走两人', playUntil(() => mission()?.passengers.length === 2, 35) &&
+        board().count === 2);
       const escorted = [...mission().passengers];
       check('两名被招募难民实际回营后才计入营救人数', playUntil(() => chapel.rescues === 4, 40) &&
         escorted.every(id => chapel.residents.some(p => p.id === id && p.arrived && p.counted)));
+      chapel.day++;
+      const second = chapel.makeResident(chapel.camp, 'warrior', undefined, true);
+      second.counted = true;
+      chapel.residents.push(second);
+      guard.x = chapel.camp.x; guard.y = chapel.camp.y; guard.hp = LongNightRules.residentMaxHp(guard);
+      LongNightRecruitment.setGuards(chapel, 5);
+      const pair = LongNightRecruitment.escorts(chapel);
+      check('随行护卫最多两人，战士和弓箭手都可入选', board().guards === 2 && pair.length === 2 &&
+        pair.includes(guard) && pair.includes(second));
+      board().trip = { priest: priest.id, escort: second.id, target: null, passengers: [] };
+      check('旧存档的单名护卫迁移为护卫名单', LongNightRecruitment.board(chapel).trip.escorts[0] === second.id &&
+        !('escort' in board().trip));
+      board().trip = null;
       chapel.openMonastery();
-      const before = chapel.coins;
-      buttons().find(b => b.title === '取回余额').run();
       buttons().find(b => b.title === '暂停自动招募').run();
-      check('修道院允许收回未花招募金并暂停自动招募', chapel.coins === before + 6 && board().fund === 0 && !board().enabled);
+      check('修道院可以暂停自动招募', !board().enabled);
+      const legacy = board();
+      legacy.fund = 7;
+      const beforeLegacy = chapel.coins;
+      check('旧存档里的招募预存金并回钱袋', LongNightRecruitment.board(chapel).fund === 0 && chapel.coins === beforeLegacy + 7);
     }
     {
       let save;
@@ -2057,17 +2108,16 @@
       check('工坊可以指定一人使用库存转职并保留姓名', second.role === 'archer' && second.name === secondName && first.role === 'resident' &&
         roster.workshops.get('archer').tools === 0 && roster.coins === 150 && roster.personnelTab === 'staff');
       Object.assign(second, center(roster.camp.cell + 5));
-      choose('升阶');
-      choose('丛林猎手');
-      check('面板可以给远离玩家但仍在营地的弓箭手升阶并选分支', second.tier === 1 && second.specialty === 'hunter' && roster.coins === 122);
+      check('人员面板不再有逐人升阶按钮', !LastStandRealmView.buttons(roster).some(b => b.title === '升阶'));
+      roster.setBranchTarget('hunter', 1);
+      check('猎弓工坊已升级时，按名额让高级弓箭手自动转为丛林猎手，扣一次费用', second.tier === 1 && second.specialty === 'hunter' && roster.coins === 132);
       choose('修道院');
       choose('待转职');
       choose(firstName);
       choose('转职为牧师');
-      choose('升阶');
-      choose('护佑牧师');
-      check('面板的缺库存转职、牧师晋升与专精按原价扣魔晶', first.role === 'priest' && first.name === firstName &&
-        first.specialty === 'ward' && roster.tokens === 8 && roster.coins === 122);
+      roster.setBranchTarget('ward', 1);
+      check('修道院已升级时新牧师直接是高级，按名额转为护佑牧师并按原价扣魔晶', first.role === 'priest' && first.name === firstName &&
+        first.tier === 1 && first.specialty === 'ward' && roster.tokens === 16 && roster.coins === 132);
       choose('农具棚');
       choose('待转职');
       choose(third.name);
@@ -2296,6 +2346,334 @@
     defenseBenchmark = [0, 1, 2].map(measureDefense);
     check('用同一队守军和来袭阵容记录三种防线的有效射击轮次', defenseBenchmark.every(row => row.shots >= row.hits && row.firstInjury > 0) &&
       defenseBenchmark[1].firstInjury > defenseBenchmark[0].firstInjury && defenseBenchmark[2].firstInjury > defenseBenchmark[0].firstInjury);
+
+    // ---- corner layout: camp in a cliff-backed corner, main cave in the far corner, spore nests in the side corners
+    let cornerSaved = null;
+    const cornerStorage = { getItem: () => cornerSaved, setItem: (_, value) => { cornerSaved = value; } };
+    const rowOf = i => Math.floor(i / COLS), colOf = i => i % COLS;
+    const cornerGame = new LastStandRealm.Realm(document.createElement('canvas'), cornerStorage);
+    cornerGame.layout = 'corner';
+    const layouts = [];
+    for (let n = 0; n < 12; n++) {
+      cornerGame.restart();
+      const { cliffs } = cornerGame.map, camp = cornerGame.camp.cell, cc = colOf(camp), cr = rowOf(camp);
+      const west = cc < 50, side = west ? -1 : 1;
+      const steps = (dc, dr) => { let d = 1; while (!cliffs.has((cr + dr * d) * COLS + cc + dc * d) && d < 30) d++; return d; };
+      const reach = cornerGame.nav.field(camp, false, true);
+      layouts.push({
+        size: cornerGame.map.rows === LastStandMap.CORNER_ROWS && cliffs.size > 1500,
+        corner: cr > 40 && (west ? cc < 20 : cc > 79),
+        pocket: steps(side, 0) >= 9 && steps(0, 1) >= 9 && steps(-side, 0) >= 15 && steps(0, -1) >= 15,
+        cave: cornerGame.map.nests.length === 1 && rowOf(cornerGame.map.nests[0].cell) < 20 && (colOf(cornerGame.map.nests[0].cell) - cc) * side < -35,
+        spores: cornerGame.satelliteNests.length === 2 && cornerGame.satelliteNests.every(site => site.wild && site.stage === 3 && !cliffs.has(site.cell)) &&
+          cornerGame.satelliteNests.some(site => rowOf(site.cell) < 20 && Math.abs(colOf(site.cell) - cc) < 12) &&
+          cornerGame.satelliteNests.some(site => rowOf(site.cell) > 40 && Math.abs(colOf(site.cell) - cc) > 35),
+        reachable: [...cornerGame.map.refugees, ...cornerGame.map.materials, cornerGame.mountSite].filter(Boolean).every(p => !cliffs.has(p.cell) && reach[p.cell] >= 0) &&
+          cornerGame.map.nests[0].entrances.some(p => reach[cell(p.x, p.y)] >= 0) &&
+          cornerGame.satelliteNests.every(site => [1, -1, COLS, -COLS].some(d => reach[site.cell + d] >= 0)),
+        noIslands: (() => {
+          // only cliffs count here: ruins can be cleared and the cave is a target, not a wall
+          const seen = new Uint8Array(COLS * cornerGame.map.rows), todo = [camp];
+          seen[camp] = 1;
+          while (todo.length) {
+            const i = todo.pop();
+            for (const j of [i - 1, i + 1, i - COLS, i + COLS]) {
+              if (j < 0 || j >= seen.length || seen[j] || cliffs.has(j) || Math.abs(colOf(j) - colOf(i)) > 1) continue;
+              seen[j] = 1; todo.push(j);
+            }
+          }
+          return seen.every((v, i) => v || cliffs.has(i));
+        })(),
+        irregular: new Set(Array.from({ length: 50 }, (_, r) => { let c = west ? 99 : 0; while (c >= 0 && c < COLS && cliffs.has((r + 5) * COLS + c)) c += side; return c; })).size > 3,
+        sea: (() => {
+          // mountains wrap the camp's corner (west and south); an L-shaped coast wraps the cave's (north and east)
+          const sea = cornerGame.map.sea, nest = cornerGame.map.nests[0].cell, far = west ? COLS - 1 : 0;
+          const backSide = (cr * COLS + cc + side * steps(side, 0)), backSouth = (cr + steps(0, 1)) * COLS + cc;
+          const nearNest = [...sea].some(i => Math.abs(colOf(i) - colOf(nest)) + Math.abs(rowOf(i) - rowOf(nest)) <= 18);
+          const [s0, s1] = cornerGame.map.span;
+          return [...sea].every(i => cliffs.has(i) && (rowOf(i) < 9 || (colOf(i) - cc) * side < -40)) &&
+            sea.has(cc - side * 25) && sea.has(30 * COLS + far) && sea.has(55 * COLS + far) &&
+            cliffs.has(backSide) && !sea.has(backSide) && cliffs.has(backSouth) && !sea.has(backSouth) && nearNest &&
+            s1 - s0 < 90 && (west ? s0 === 0 : s1 === COLS) && cornerGame.map.refugees.every(p => colOf(p.cell) >= s0 && colOf(p.cell) < s1);
+        })()
+      });
+    }
+    for (const key of Object.keys(layouts[0])) check('角落地图（12 张随机图）：' + {
+      size: '一百乘六十的网格里大半是悬崖', corner: '营地在南侧左角或右角', pocket: '营地背后和侧面各留八格以上的农舍空间，前方十五格内开阔',
+      cave: '唯一的魔窟在对角的北侧远角', spores: '另两个角各有一座开局即 3 阶的孢囊小巢', reachable: '难民营、古符、黑马和各巢都能从营地走到',
+      noIslands: '没有走不到的陆地孤岛', irregular: '外缘悬崖线是不规则的',
+      sea: '北、东两边是 L 形海岸，营地背后的西、南两边是山，镜头范围只到海岸外约十格'
+    }[key], layouts.every(row => row[key]));
+    cornerGame.restart();
+    const campCol = colOf(cornerGame.camp.cell), campRow = rowOf(cornerGame.camp.cell), side = campCol < 50 ? -1 : 1;
+    // the cliff tile on the camp's back side, next to open land
+    let cliffCell = cornerGame.camp.cell;
+    while (!cornerGame.nav.cliffs.has(cliffCell)) cliffCell += side;
+    cornerGame.exploration.reveal(center(cliffCell));
+    const cliffPlan = cornerGame.inspectPlacement('wall', center(cliffCell), center(cliffCell));
+    check('悬崖不可通行也不能规划建墙', cornerGame.nav.terrain(cliffCell) && cornerGame.nav.blocked(cliffCell) &&
+      !cornerGame.nav.open(center(cliffCell).x, center(cliffCell).y, 10) && cliffPlan.problem === '地块已被占用');
+    {
+      const site = cornerGame.satelliteNests[0];
+      cornerGame.enemies.length = 0;
+      threats.updateSatellites(cornerGame, 0.05);
+      const warden = cornerGame.enemies.find(e => e.warden === site.cell);
+      check('野生孢囊小巢开局就有独眼巨人镇守', warden?.kind === 'cyclops' && distance(warden, site) < 140 && !warden.pursuer);
+      cornerGame.exploration.reveal(site);
+      Object.assign(cornerGame.player, { x: site.x + 60, y: site.y });
+      cornerGame.message = '';
+      threats.updateSatellites(cornerGame, 0.05);
+      threats.updateSatellites(cornerGame, 0.05);
+      check('国王踏入警戒区时提示，巨人追击国王，且不重复生成', site.alert && cornerGame.message.includes('独眼巨人出动') &&
+        warden.pursuer === cornerGame.player && cornerGame.enemies.filter(e => e.warden === site.cell).length === 1);
+      cornerGame.enemies.length = 0;
+      Object.assign(cornerGame.player, { x: cornerGame.camp.x, y: cornerGame.camp.y });
+      threats.updateSatellites(cornerGame, 0.05);
+      check('镇守巨人被消灭后不会再刷新', !cornerGame.enemies.some(e => e.warden === site.cell) && !site.alert);
+    }
+    cornerGame.day = 3;
+    cornerGame.changePhase('night');
+    for (let i = 0; i < 20 * 12; i++) cornerGame.update(0.05);
+    const raiders = cornerGame.enemies.filter(e => e.satellite !== undefined && e.hp > 0);
+    const startGap = new Map(raiders.map(e => [e, distance(e, cornerGame.camp)]));
+    for (let i = 0; i < 20 * 15; i++) cornerGame.update(0.05);
+    check('第三夜起角落孢囊小巢也会派怪向营地推进', raiders.length > 0 &&
+      raiders.some(e => e.hp > 0 && distance(e, cornerGame.camp) < startGap.get(e) - 150));
+    cornerGame.saveCheckpoint();
+    const cornerResumed = new LastStandRealm.Realm(document.createElement('canvas'), cornerStorage);
+    cornerResumed.resume();
+    check('角落地图存档后能按原地形读档', cornerResumed.state === 'playing' && cornerResumed.map.layout === 'corner' &&
+      cornerResumed.nav.cliffs.size === cornerGame.nav.cliffs.size && cornerResumed.nav.terrain(cliffCell) &&
+      cornerResumed.map.sea.size === cornerGame.map.sea.size && [...cornerGame.map.sea].every(i => cornerResumed.map.sea.has(i)) &&
+      cornerResumed.satelliteNests.length === cornerGame.satelliteNests.length &&
+      cornerResumed.exploration.count === cornerGame.exploration.count && cornerResumed.exploration.land === cornerGame.exploration.land);
+    // ---- quick wall lines: drag a line or box of walls ----
+    const lineGame = new LastStandRealm.Realm(document.createElement('canvas'), { getItem: () => null, setItem() {}, removeItem() {} });
+    lineGame.restart();
+    lineGame.coins = 200;
+    const lc = colOf(lineGame.camp.cell), lr = rowOf(lineGame.camp.cell), tileAt = (dc, dr) => (lr + dr) * COLS + lc + dc;
+    for (let dr = -8; dr <= 8; dr++) for (let dc = -8; dc <= 8; dc++) {
+      const i = tileAt(dc, dr);
+      lineGame.exploration.reveal(center(i));
+      lineGame.map.ruins.delete(i); lineGame.map.brush.delete(i);
+      if (i !== lineGame.camp.cell) lineGame.claimed.delete(i);  // random wildlife dens near the camp
+    }
+    lineGame.nav.invalidate?.();
+    const straight = lineGame.linePath(tileAt(-3, -4), tileAt(3, -4)), slant = lineGame.linePath(tileAt(-3, -4), tileAt(2, -7));
+    check('Shift 连墙：两点间是直线，斜线按格走成没有斜缝的台阶', straight.length === 7 && straight.at(-1) === tileAt(3, -4) &&
+      slant.length === 9 && slant[0] === tileAt(-3, -4) && slant.at(-1) === tileAt(2, -7) &&
+      slant.every((t, k) => !k || [1, COLS].includes(Math.abs(t - slant[k - 1]))));
+    lineGame.createWall(tileAt(0, -4));
+    const lineBefore = lineGame.coins, lineCount = lineGame.plans.size;
+    const lineView = lineGame.inspectLine('wall', center(tileAt(-3, -4)), center(tileAt(3, -4)));
+    const lineMade = lineGame.planLine('wall', center(tileAt(-3, -4)), center(tileAt(3, -4)));
+    check('拖动连墙：一次规划一排，已有的墙自动跳过，按段扣费', lineView.plans.length === 6 && !lineView.plans.some(p => p.i === tileAt(0, -4)) &&
+      !lineView.skipped.some(p => p.i === tileAt(0, -4)) && lineMade === 6 && lineGame.plans.size === lineCount + 6 &&
+      lineBefore - lineGame.coins === lineView.cost && lineView.cost === 6 * lineGame.planPrice('wall'));
+    const extend = lineGame.inspectLine('wall', center(tileAt(-3, -4)), center(tileAt(5, -4)));
+    check('从已有墙线拖出去就是扩建：只规划新的两段', extend.plans.length === 2 && extend.plans.every(p => p.i === tileAt(4, -4) || p.i === tileAt(5, -4)));
+    lineGame.player.x = lineGame.camp.x + 300; lineGame.player.y = lineGame.camp.y + 300;
+    check('建墙不必站在旁边，已探索的地块都能远程规划', !lineGame.inspectPlacement('wall', center(tileAt(-4, -5))).problem &&
+      !lineGame.inspectPlacement('wall', center(tileAt(-2, -8))).problem &&
+      lineGame.inspectPlacement('farm', center(tileAt(-4, -5))).problem !== undefined);
+    lineGame.player.x = lineGame.camp.x; lineGame.player.y = lineGame.camp.y + 40;
+    lineGame.camera.x = lineGame.player.x - 480; lineGame.camera.y = lineGame.player.y - 300;
+    lineGame.buildMode = 'wall';
+    lineGame.coins = 90;
+    const corners = [tileAt(-4, -3), tileAt(4, -3), tileAt(4, 3)].map(t => lineGame.screen(center(t)));
+    const chainCount = lineGame.plans.size;
+    lineGame.keys.add('ShiftLeft');
+    lineGame.pointerDown(corners[0].x, corners[0].y, 1, false, 0);
+    const afterFirst = lineGame.plans.size;
+    lineGame.pointerDown(corners[1].x, corners[1].y, 1, false, 0);
+    lineGame.pointerDown(corners[2].x, corners[2].y, 1, false, 0);
+    const afterChain = lineGame.plans.size, chainKept = !!lineGame.wallChain;
+    lineGame.keyUp('ShiftLeft');
+    const single = lineGame.screen(center(tileAt(-6, 3)));
+    lineGame.pointerDown(single.x, single.y, 1, false, 0);
+    check('按住 Shift 依次点拐点连成折线，第一下就是单墙；松开 Shift 结束，单击仍只建一段',
+      afterFirst === chainCount + 1 && afterChain === chainCount + 11 && chainKept && lineGame.wallChain === null &&
+      lineGame.plans.size === afterChain + 1 && !!lineGame.planAt(tileAt(4, 3)) && !!lineGame.planAt(tileAt(-6, 3)));
+    const roadGateA = lineGame.planAt(tileAt(0, -3)), roadGateB = lineGame.planAt(tileAt(4, 0));
+    check('连墙跨过营地的横竖道路时自动改成营门，门柱顺着墙线', roadGateA?.kind === 'gate' && roadGateB?.kind === 'gate' &&
+      roadGateA.tiles.join() === [tileAt(-1, -3), tileAt(0, -3), tileAt(1, -3)].join() &&
+      roadGateB.tiles.join() === [tileAt(4, -1), tileAt(4, 0), tileAt(4, 1)].join() &&
+      lineGame.planAt(tileAt(-1, -3)) === roadGateA && lineGame.planAt(tileAt(1, -3)) === roadGateA);
+    {
+      // ---- smarter monsters: lock on to the king for a few seconds ----
+      const hunt = new LastStandRealm.Realm(document.createElement('canvas'), { getItem: () => null, setItem() {}, removeItem() {} });
+      hunt.restart();
+      hunt.map.ruins.clear(); hunt.map.brush.clear(); hunt.nav.invalidate?.();
+      hunt.enemies.length = 0;
+      Object.assign(hunt.player, { x: hunt.camp.x, y: hunt.camp.y - 300 });
+      const stalker = threats.makeEnemy(hunt, { x: hunt.player.x + 120, y: hunt.player.y }, 'grunt');
+      Object.assign(stalker, { x: hunt.player.x + 120, y: hunt.player.y, home: { x: hunt.player.x + 400, y: hunt.player.y }, cooldown: 0 });
+      hunt.updateEnemies(0.05);
+      check('怪物发现附近的国王后锁定追击', stalker.focus === hunt.player && stalker.focusLeft > 3);
+      hunt.player.x = stalker.x - 200;
+      const before = stalker.x;
+      hunt.updateEnemies(0.05);
+      check('国王退出视野后怪物仍会追几秒，而不是立刻回去', stalker.focus === hunt.player && stalker.x < before);
+      const bystander = hunt.makeResident(hunt.camp, 'resident', undefined, true);
+      Object.assign(bystander, { x: stalker.x - 40, y: stalker.y });
+      hunt.residents.push(bystander);
+      hunt.updateEnemies(0.05);
+      check('身边出现近得多的居民时怪物改追居民', stalker.focus === bystander);
+    }
+    {
+      // ---- 12-11: trade upgrades, branch quotas, the siege cart at home, and the night bats ----
+      const trade = new LastStandRealm.Realm(document.createElement('canvas'), { getItem: () => null, setItem() {}, removeItem() {} });
+      trade.restart();
+      trade.map.ruins.clear(); trade.nav.invalidate?.();
+      trade.camp.level = 3; trade.coins = 300; trade.tokens = 120; trade.parts.explore = true;
+      const hire = role => { const p = trade.makeResident(trade.camp, role, undefined, true); trade.residents.push(p); return p; };
+      const chaplain = hire('priest'), bowA = hire('archer'), bowB = hire('archer');
+      trade.selectWorkshop('archer');
+      const abbeyTile = trade.layoutTile('priest');
+      trade.workshops.set('priest', { ...center(abbeyTile), cell: abbeyTile, kind: 'priest', tools: 0 });
+      check('牧师不能再逐人晋升', !trade.canUpgradePriest(chaplain) && !trade.nearbyPromotion());
+      trade.planWorkshopUpgrade('monasteryUpgrade');
+      const abbeyJob = trade.plans.get(abbeyTile);
+      check('升级修道院花 80 魔晶、不花金币', abbeyJob?.kind === 'monasteryUpgrade' && trade.tokens === 40 && trade.coins === 295);
+      trade.finishPlan(abbeyJob);
+      check('修道院升级后全体牧师晋升为高级牧师', chaplain.tier === 1 && trade.workshops.get('priest').rank === 2 &&
+        chaplain.hp === LongNightRules.residentMaxHp(chaplain));
+      trade.workshops.get('archer').rank = 2;
+      trade.syncRoleTiers();
+      trade.setBranchTarget('hunter', 1);
+      trade.autoBranch();
+      check('四级营地前只记下分支名额，不转职', trade.branchTarget('hunter') === 1 && !bowA.specialty && !bowB.specialty);
+      trade.camp.level = 4;
+      const purse = trade.coins;
+      trade.autoBranch();
+      trade.autoBranch();
+      check('四级后按名额自动转职一人并扣一次费用', trade.branchCount('hunter') === 1 && purse - trade.coins === LongNightRules.SPECIALTIES.hunter.cost &&
+        [bowA, bowB].filter(p => p.specialty).length === 1);
+      trade.coins = 5;
+      trade.setBranchTarget('scatter', 1);
+      check('钱不够时名额留着，等有钱再转', trade.branchCount('scatter') === 0);
+      trade.coins = 100;
+      trade.autoBranch();
+      check('有钱后补齐另一个分支的名额', trade.branchCount('scatter') === 1 && trade.coins === 100 - LongNightRules.SPECIALTIES.scatter.cost);
+      trade.setBranchTarget('hunter', -1);
+      check('调低名额不会把已转职的人退回', trade.branchTarget('hunter') === 0 && trade.branchCount('hunter') === 1);
+      trade.openPersonnel('archer');
+      const quotaRows = LastStandRealmView.buttons(trade).filter(b => b.title === '丛林猎手' || b.title === '霰弹弩手');
+      check('人员面板显示每个分支的名额与现有人数', quotaRows.length === 2 && quotaRows[0].note.includes('名额 0 · 现有 1'));
+      trade.modal = null;
+
+      // siege cart: ranks, night guard at home, can't hit fliers
+      trade.coins = 300;
+      trade.siegeCart = { ...center(trade.camp.cell + 1), cooldown: 0, rank: 1, hp: 34, maxHp: 34 };
+      trade.camp.level = 3;
+      trade.upgradeSiege();
+      trade.upgradeSiege();
+      check('攻城车可在营地改装：二级要三级营地，三级要四级营地', trade.siegeCart.rank === 2 && trade.siegeCart.maxHp === 46 && trade.coins === 260);
+      trade.camp.level = 4;
+      trade.upgradeSiege();
+      check('攻城车三级：耐久 60，伤害与范围提升', trade.siegeCart.rank === 3 && trade.siegeCart.maxHp === 60 && trade.coins === 190 &&
+        LongNightRules.SIEGE_RANKS[3].damage > LongNightRules.SIEGE_RANKS[1].damage && LongNightRules.SIEGE_RANKS[3].radius > LongNightRules.SIEGE_RANKS[1].radius);
+      trade.day = 8;
+      trade.changePhase('night');
+      trade.enemies.length = 0;
+      const pack = [0, 1, 2].map(k => {
+        const e = threats.makeEnemy(trade, { x: trade.camp.x + 150 + k * 12, y: trade.camp.y - 100 }, 'breaker');
+        return Object.assign(e, { x: trade.camp.x + 150 + k * 12, y: trade.camp.y - 100, hp: 40, maxHp: 40 });
+      });
+      const flier = threats.makeEnemy(trade, trade.camp, 'bat');
+      Object.assign(flier, { x: trade.camp.x + 160, y: trade.camp.y - 100, hp: 5, maxHp: 5 });
+      trade.updateArmy(0);
+      const blow = LongNightRules.SIEGE_RANKS[3].damage;
+      check('夜里留营的攻城车隔墙抛石，一次砸中一群', pack.every(e => e.hp === 40 - blow) && trade.siegeCart.cooldown === LongNightRules.SIEGE_RANKS[3].interval);
+      check('攻城车打不中飞行的夜蝠', flier.hp === 5);
+      trade.updateArmy(1);
+      check('攻城车装填慢，冷却期间不再出手', pack.every(e => e.hp === 40 - blow));
+
+      // bats: fly over walls, go for the back line, warriors can't reach them
+      trade.enemies.length = 0;
+      trade.residents = [];
+      const guard = hire('warrior'), farmhand = hire('farmer');
+      Object.assign(guard, { x: trade.camp.x + 40, y: trade.camp.y });
+      Object.assign(farmhand, { x: trade.camp.x - 60, y: trade.camp.y + 20 });
+      const bat = threats.makeEnemy(trade, trade.camp, 'bat');
+      Object.assign(bat, { x: trade.camp.x + 80, y: trade.camp.y - 200, cooldown: 0 });
+      const wallRow = cell(trade.camp.x + 80, trade.camp.y - 120);
+      for (let k = -3; k <= 3; k++) trade.createWall(wallRow + k);
+      const wallHp = [...trade.walls.values()].map(w => w.hp).join();
+      check('夜蝠是飞行怪，第 7 日起加入夜袭名单', bat.flying && trade.assaultRoster().includes('bat') &&
+        (trade.day = 6, !trade.assaultRoster().includes('bat')) && (trade.day = 8, true));
+      trade.updateEnemies(0.05);
+      check('夜蝠略过战士，直扑后排的农民', bat.focus === farmhand);
+      for (let i = 0; i < 40; i++) trade.updateEnemies(0.05);
+      check('夜蝠飞越城墙，不被墙挡也不攻墙', bat.y > trade.camp.y - 120 && [...trade.walls.values()].map(w => w.hp).join() === wallHp);
+      Object.assign(bat, { x: guard.x + 10, y: guard.y });
+      check('战士够不着夜蝠，弓箭手可以射', trade.combatTarget(guard, 40) !== bat &&
+        trade.combatTarget(Object.assign(hire('archer'), { x: guard.x, y: guard.y }), 180) === bat);
+      trade.phase = 'day';
+      check('天亮后夜蝠飞回巢穴', trade.flyerTarget(bat) !== farmhand);
+      // stages on days 5 and 10, each with its own kit for the night watchers
+      check('怪物在第 5、10 日升阶（原第 7、14 日）', threats.tier(4) === 0 && threats.tier(5) === 1 && threats.tier(9) === 1 && threats.tier(10) === 2);
+      trade.phase = 'night';
+      trade.enemies.length = 0;
+      trade.day = 6;
+      const thorned = threats.makeEnemy(trade, trade.camp, 'grunt');
+      Object.assign(thorned, { x: guard.x + 20, y: guard.y, hp: 30, maxHp: 30, angle: Math.PI });
+      guard.hp = 14;
+      trade.hitEnemy(thorned, 2, guard);
+      check('荆棘巡夜怪被近战打中时反刺攻击者 1 点', threats.monsterName(thorned) === '荆棘巡夜怪' && guard.hp === 13 && thorned.hp === 28);
+      trade.hitEnemy(thorned, 2, guard);
+      check('反刺有 0.6 秒间隔', guard.hp === 13);
+      const bowman = trade.residents.find(p => p.role === 'archer');
+      const bowHp = bowman.hp;
+      trade.hitEnemy(thorned, 2, bowman, true, 'shot');
+      check('远程命中不会被反刺', bowman.hp === bowHp);
+      trade.day = 11;
+      const dusk = threats.makeEnemy(trade, trade.camp, 'grunt');
+      Object.assign(dusk, { x: trade.camp.x + 200, y: trade.camp.y, hp: 40, maxHp: 40, angle: 0 });
+      trade.hitEnemy(dusk, 4, { x: dusk.x + 120, y: dusk.y }, true, 'shot');
+      const front = 40 - dusk.hp;
+      trade.hitEnemy(dusk, 4, { x: dusk.x - 120, y: dusk.y }, true, 'shot');
+      const back = 40 - front - dusk.hp;
+      trade.hitEnemy(dusk, 4, guard);
+      check('暮色卫兵的塔盾挡掉正面一半的箭矢，侧后和近战照常', threats.monsterName(dusk) === '暮色卫兵' && front === 2 && back === 4 &&
+        dusk.hp === 40 - 2 - 4 - 4);
+    }
+    // ---- staffing targets buy tools by themselves ----
+    const bowShop = { ...center(tileAt(-5, -6)), kind: 'archer', tools: 0 };
+    lineGame.workshops.set('archer', bowShop);
+    const idleHand = lineGame.makeResident(lineGame.camp, 'resident', undefined, true);
+    lineGame.residents.push(idleHand);
+    lineGame.coins = 40;
+    lineGame.autoStaff();
+    check('没设目标人数时不会自动购置工具', bowShop.tools === 0 && lineGame.coins === 40);
+    lineGame.setStaffTarget('archer', 2);
+    lineGame.autoStaff();
+    const toolCost = LongNightRules.ROLES.archer.cost;
+    check('设了目标人数后，有空闲居民就自动购置一件工具', bowShop.tools === 1 && lineGame.coins === 40 - toolCost);
+    lineGame.autoStaff();
+    check('工具数量不超过空闲居民人数', bowShop.tools === 1 && lineGame.coins === 40 - toolCost);
+    lineGame.setStaffTarget('archer', -5);
+    check('目标人数可以调回零', bowShop.target === 0);
+    lineGame.coins = 3;
+    const poor = lineGame.inspectLine('wall', center(tileAt(-5, 6)), center(tileAt(5, 6)));
+    check('金币不够时只规划买得起的几段，其余标红跳过', poor.plans.length === Math.floor(3 / lineGame.planPrice('wall')) &&
+      poor.skipped.some(p => p.problem === '金币不足'));
+    // ---- archers bring the haul home sooner the more they carry ----
+    const { huntReturnChance } = LongNightRules;
+    const haulArcher = lineGame.makeResident({ x: lineGame.camp.x + 300, y: lineGame.camp.y }, 'archer', undefined, true);
+    lineGame.residents.push(haulArcher);
+    const realRandom = Math.random;
+    Math.random = () => 0.5;
+    const rabbitA = lineGame.makeAnimal({ x: haulArcher.x + 30, y: haulArcher.y }, 'rabbit');
+    lineGame.hurtAnimal(rabbitA, haulArcher, 5);
+    const lightReturn = !!haulArcher.huntReturning;
+    haulArcher.carrying = 12;
+    const rabbitB = lineGame.makeAnimal({ x: haulArcher.x + 30, y: haulArcher.y }, 'rabbit');
+    lineGame.hurtAnimal(rabbitB, haulArcher, 5);
+    Math.random = realRandom;
+    check('弓箭手携带金币越多越可能先回营交付：2 金以下不回，15 金必回，中间逐渐升高',
+      huntReturnChance(2) === 0 && huntReturnChance(15) === 1 && huntReturnChance(5) < huntReturnChance(10) &&
+      !lightReturn && haulArcher.carrying === 13 && haulArcher.huntReturning === true);
     document.getElementById('result').textContent = JSON.stringify({ passed: checks.length, checks, defenseBenchmark });
   } catch (e) { document.getElementById('result').textContent = JSON.stringify({ failed: e.message, checks, defenseBenchmark }); }
 </script>

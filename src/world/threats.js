@@ -1,9 +1,9 @@
 (function (root) {
   'use strict';
 
-  const { cell, center, distance, index } = root.LastStandMap;
+  const { COLS, cell, center, distance, index } = root.LastStandMap;
   const { angleTo, closest } = root.LongNightGeometry;
-  const { HOURS } = root.LongNightRules;
+  const { HOURS, BLOOD_GROWTH, bloodMoonsPassed } = root.LongNightRules;
   const MONSTERS = {
     grunt: { names: ['巡夜怪', '荆棘巡夜怪', '暮色卫兵'], health: 6, speed: 68, damage: 1 },
     scout: { names: ['游猎怪', '裂牙游猎怪', '夜行猎群'], health: 3, speed: 112, damage: 1, hitRadius: 13 },
@@ -14,7 +14,9 @@
     ash: { names: ['灰骨投手', '黑灰投手', '噬光投手'], health: 6, speed: 60, damage: 1 },
     coffin: { names: ['棺背怪', '铁棺背怪', '葬卫'], health: 13, speed: 59, damage: 1 },
     cyclops: { names: ['独眼巨人'], health: 52, speed: 42, damage: 4 },
-    wanderer: { names: ['荒原掠食者'], health: 18, speed: 82, damage: 2, hitRadius: 17 }
+    wanderer: { names: ['荒原掠食者'], health: 18, speed: 82, damage: 2, hitRadius: 17 },
+    // a flier: crosses walls and cliffs, dives at the back line; only ranged attacks reach it
+    bat: { names: ['夜蝠', '赤瞳夜蝠', '血翼夜蝠'], health: 3, speed: 118, damage: 1, hitRadius: 13, flying: true }
   };
   const BOSSES = [
     { kind: 'breaker', name: '裂岩巨兽', health: 56, speed: 67, damage: 3 },
@@ -26,8 +28,9 @@
   const NEST_HEAL_DELAY = 12;
   const BREAKER = { reach: 31, strikeRadius: 22, strikeWindup: 0.68, recovery: 1.55, wallWindup: 1.45 };
   const SCOUT = { leap: 60, windup: 0.38, dodgeRecovery: 4.2 };
-  const CYCLOPS = { raidDay: 6, bloodDay: 6, firstBloodDelay: 26, bloodHp: 48, bloodDamage: 4, windup: 1.65, radius: 42, recovery: 2.8 };
-  const WANDERER = { day: 7, dawnDelay: 25, sight: 150, leash: 215 };
+  const CYCLOPS = { raidDay: 6, bloodDay: 10, firstBloodDelay: 26, bloodHp: 48, bloodDamage: 4, windup: 1.65, radius: 42, recovery: 2.8 };
+  const REFUGEE_THREAT_DAY = 7;
+  const WANDERER = { dawnDelay: 25, sight: 150, leash: 215 };
   const wandererRetry = new WeakMap();
   const SEED_REFUGEE_RANGE = 135;
   const SATELLITE_STAGES = [
@@ -49,9 +52,16 @@
     }
   }
 
+  // Corner map: the main cave holds the far corner, wild spore nests the two side corners.
   function edgeNests(map) {
     map.nestCells.clear();
-    const positions = [[8, Math.floor(map.rows / 3)], [66, 7], [91, map.rows - 13]];
+    const plan = map.layout === 'corner' ? map.cornerPlan : null;
+    const xy = tile => [tile % COLS, Math.floor(tile / COLS)];
+    map.cornerSatellites = plan ? [...plan.spores] : [];
+    for (const tile of map.cornerSatellites) {
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) map.ruins.delete(tile + dy * COLS + dx);
+    }
+    const positions = plan ? [xy(plan.cave)] : [[8, Math.floor(map.rows / 3)], [66, 7], [91, map.rows - 13]];
     map.nests = positions.map(([x, y], i) => {
       const tile = index(x, y), footprint = [];
       for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
@@ -66,7 +76,24 @@
     });
   }
 
-  function tier(day) { return day >= 14 ? 2 : day >= 7 ? 1 : 0; }
+  // The wild corner nests are full-grown (stage 3) from the first day, each held by a cyclops warden.
+  function cornerSatellites(map) {
+    const hp = SATELLITE_STAGES[2].hp;
+    return (map.cornerSatellites || []).map(tile => ({ ...center(tile), cell: tile, hp, maxHp: hp,
+      age: 0, stage: 3, rosterIndex: 0, spawn: 6, originNest: 0, wild: true }));
+  }
+
+  // Spread nests grow with age.
+  function satelliteStage(game, site) {
+    if (site.wild) return 3;
+    return site.age >= SATELLITE_STAGES[2].age ? 3 : site.age >= SATELLITE_STAGES[1].age ? 2 : 1;
+  }
+
+  // monsters step up a stage with the blood moons on days 5 and 10 (was days 7 and 14)
+  function tier(day) { return day >= 10 ? 2 : day >= 5 ? 1 : 0; }
+  // the night watchers change their kit with each stage: the thorned ones prick whoever hits them in melee,
+  // the dusk guards carry a tower shield that halves arrows and bolts coming from the front
+  const GRUNT_KIT = { thorns: 1, thornWait: 0.6, shieldCut: 0.5, shieldArc: 0.3 };
 
   function pressure(day, phase) {
     const regular = Math.min(2.1, 1 + Math.max(0, day - 3) * 0.1);
@@ -86,14 +113,22 @@
     return nest.entrances.reduce((best, p) => p !== skip && (!best || distance(point, p) < distance(point, best)) ? p : best, null);
   }
 
+  // monsters grow by a step after every blood moon: +20% health and +10% damage each, stacking
+  function bloodGrowth(game) {
+    const passed = bloodMoonsPassed(game.day || 1);
+    return { passed, hp: 1 + BLOOD_GROWTH.hp * passed, damage: 1 + BLOOD_GROWTH.damage * passed };
+  }
+
   function makeEnemy(game, point, kind, nest = null, target = null, boss = null) {
     const enemy = game.spawnEnemy(point, { nest, pursuer: target, reinforcement: !!boss });
     if (!enemy) return null;
     const cfg = boss || MONSTERS[kind], level = kind === 'whelp' ? 0 : tier(game.day);
-    const health = Math.round(cfg.health * (1 + level * 0.28) + (game.phase === 'blood' && kind !== 'whelp' ? 2 : 0));
+    const grown = bloodGrowth(game);
+    const health = Math.round((cfg.health * (1 + level * 0.28) + (game.phase === 'blood' && kind !== 'whelp' ? 2 : 0)) * grown.hp);
     Object.assign(enemy, { kind, boss: !!boss, title: boss?.name, threatTier: level, hp: health, maxHp: health,
-      strength: cfg.damage + (level > 0 && kind === 'breaker' ? 1 : 0), speed: cfg.speed + level * 5,
+      strength: Math.round((cfg.damage + (level > 0 && kind === 'breaker' ? 1 : 0)) * grown.damage), speed: cfg.speed + level * 5,
       heavy: !!boss || kind === 'breaker', ability: boss ? 3 : 0, shield: 0 });
+    if (cfg.flying) enemy.flying = true;
     if (cfg.hitRadius) enemy.hitRadius = cfg.hitRadius;
     return enemy;
   }
@@ -102,9 +137,10 @@
     if (game.enemies.some(e => e.kind === 'cyclops' && e.hp > 0 && (blood ? e.bloodAssault : e.nest === nest))) return null;
     const enemy = makeEnemy(game, entry(nest, target), 'cyclops', blood ? null : nest, blood ? null : target);
     if (!enemy) return null;
-    const health = Math.round((blood ? CYCLOPS.bloodHp : MONSTERS.cyclops.health) * (1 + enemy.threatTier * 0.28));
+    const grown = bloodGrowth(game);
+    const health = Math.round((blood ? CYCLOPS.bloodHp : MONSTERS.cyclops.health) * (1 + enemy.threatTier * 0.28) * grown.hp);
     return Object.assign(enemy, {
-      hp: health, maxHp: health, strength: (blood ? CYCLOPS.bloodDamage : MONSTERS.cyclops.damage) + enemy.threatTier,
+      hp: health, maxHp: health, strength: Math.round(((blood ? CYCLOPS.bloodDamage : MONSTERS.cyclops.damage) + enemy.threatTier) * grown.damage),
       speed: MONSTERS.cyclops.speed, heavy: true, hitRadius: 25, bloodAssault: blood, crystalDrop: blood ? 6 : 4
     });
   }
@@ -203,7 +239,7 @@
   }
 
   function spawnWanderer(game) {
-    if (game.tutorial || game.gathering || game.night || game.day < WANDERER.day || game.phaseLeft > HOURS.day - WANDERER.dawnDelay ||
+    if (game.tutorial || game.gathering || game.night || game.day < REFUGEE_THREAT_DAY || game.phaseLeft > HOURS.day - WANDERER.dawnDelay ||
       game.map.wandererDay === game.day || game.clock < (wandererRetry.get(game.map) || 0)) return;
     wandererRetry.set(game.map, game.clock + 3);
     if (game.enemies.some(e => e.kind === 'wanderer' && e.hp > 0 && !e.retreated)) return;
@@ -286,7 +322,7 @@
         game.enemies.some(e => e.hp > 0 && e.seed?.cell === tile)) return null;
       return { ...point, cell: tile };
     }
-    const preferred = game.day < WANDERER.day ? [] : camps.filter(site => site.remaining > 0 && !game.inTerritory(site) &&
+    const preferred = game.day < REFUGEE_THREAT_DAY ? [] : camps.filter(site => site.remaining > 0 && !game.inTerritory(site) &&
       distance(site, game.camp) <= front + 120 &&
       !satellites.some(n => n.hp > 0 && distance(n, site) <= satelliteRadius(n)) &&
       !game.enemies.some(e => e.hp > 0 && e.seed?.refugeeCamp === site.cell))
@@ -350,7 +386,7 @@
     for (const enemy of game.enemies) {
       if (!enemy.seed || enemy.hp <= 0) continue;
       const i = cell(enemy.seed.x, enemy.seed.y);
-      if (game.nav.blocked(i) || game.walls.has(i) || game.claimed.has(i) || game.planAt(i) || game.farmTiles.has(i)) {
+      if (game.inTerritory(enemy.seed) || game.nav.blocked(i) || game.walls.has(i) || game.claimed.has(i) || game.planAt(i) || game.farmTiles.has(i)) {
         enemy.seed = seedingPoint(game, enemy.home, enemy);
         if (!enemy.seed) continue;
         enemy.rooting = 0;
@@ -372,7 +408,7 @@
     for (const site of game.satelliteNests) {
       site.age = (site.age || 0) + dt;
       site.stage ??= 1;
-      const stage = site.age >= SATELLITE_STAGES[2].age ? 3 : site.age >= SATELLITE_STAGES[1].age ? 2 : 1;
+      const stage = satelliteStage(game, site);
       const rule = SATELLITE_STAGES[stage - 1];
       if (stage > site.stage) {
         site.hp += rule.hp - site.maxHp;
@@ -384,6 +420,14 @@
       healNest(site, dt, 0.25);
       site.spawn -= dt;
       const intruder = game.threatTarget(site, rule.radius);
+      if (site.wild && !site.wardenSpawned) spawnWarden(game, site);
+      // the alert zone: whoever steps in wakes the nest and its warden
+      const warden = game.enemies.find(e => e.warden === site.cell && e.hp > 0);
+      if (warden) warden.pursuer = intruder || (warden.pursuer?.hp > 0 && distance(site, warden.pursuer) < rule.radius + 60 ? warden.pursuer : null);
+      if (intruder === game.player && !site.alert && game.exploration.has(site)) {
+        game.notice(warden ? '踏入孢囊小巢警戒区，独眼巨人出动' : '踏入孢囊小巢警戒区，守卫出动');
+      }
+      site.alert = !!intruder;
       if (site.spawn <= 0 && (game.night && !game.openingNight || intruder)) {
         const total = game.enemies.filter(e => e.satellite === site.cell && e.hp > 0).length;
         const limit = game.night ? Math.floor(rule.guards * game.enemyPressure) : rule.guards;
@@ -399,6 +443,20 @@
         }
         site.spawn = game.night ? 34 / game.enemyPressure : 38;
       }
+    }
+  }
+
+  function spawnWarden(game, site) {
+    for (const [dx, dy] of [[0, 1], [1, 0], [-1, 0], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+      const point = center(site.cell + dy * 2 * COLS + dx * 2);
+      if (!game.nav.open(point.x, point.y, 12)) continue;
+      const enemy = makeEnemy(game, point, 'cyclops');
+      if (!enemy) return;
+      const grown = bloodGrowth(game), hp = Math.round(MONSTERS.cyclops.health * grown.hp);
+      Object.assign(enemy, { hp, maxHp: hp, strength: Math.round(MONSTERS.cyclops.damage * grown.damage), heavy: true, hitRadius: 25,
+        crystalDrop: 4, warden: site.cell, satelliteRange: SATELLITE_STAGES[2].radius });
+      site.wardenSpawned = true;
+      return;
     }
   }
 
@@ -533,6 +591,6 @@
   }
 
   root.LastStandThreats = { MONSTERS, BOSSES, BREAKER, SCOUT, CYCLOPS, spawnCyclops, windUpCyclops, tryCyclopsStrike, tryBreakerStrike, dodgeMelee, tryAshThrow, shieldedArrow,
-    NEST_HEALTH, SATELLITE_HEALTH, NEST_HEAL_DELAY, damageNest, healNest, edgeNests, tier, pressure, radius, satelliteRadius, monsterName, entry, makeEnemy,
+    NEST_HEALTH, SATELLITE_HEALTH, GRUNT_KIT, NEST_HEAL_DELAY, bloodGrowth, damageNest, healNest, edgeNests, cornerSatellites, tier, pressure, radius, satelliteRadius, monsterName, entry, makeEnemy,
     spawnWanderer, refugeePeril, spread, updateCarriers, updateSatellites, settleSatelliteHit, hitSatellite, SATELLITE_STAGES, updateAbility };
 })(globalThis);

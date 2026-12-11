@@ -195,12 +195,13 @@
     const period = 46, t = (clock % period) / period;
     if (t > 0.62) return;
     const p = t / 0.62;
-    const x = 1060 - p * 1300, y = 150 + Math.sin(p * Math.PI * 1.4) * 34 - p * 30;
+    const startX = 1060, endX = -240;
+    const x = startX + (endX - startX) * p, y = 150 + Math.sin(p * Math.PI * 1.4) * 34 - p * 30;
     c.save();
     c.translate(Math.round(x), Math.round(y));
     c.scale(0.55, 0.55);
     c.globalAlpha = 0.95;
-    art.dragon(c, { x: 0, y: 0 }, clock * 0.8, 'flight', false);
+    art.dragon(c, { x: 0, y: 0 }, clock * 0.8, 'flight', endX < startX);
     c.restore();
   }
 

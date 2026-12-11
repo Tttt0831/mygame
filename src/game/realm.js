@@ -1,10 +1,10 @@
 (function (root) {
   'use strict';
 
-  const { COLS, SIZE, REALM_ROWS, center, cell, distance, clamp } = root.LastStandMap;
+  const { COLS, SIZE, REALM_ROWS, CORNER_ROWS, center, cell, distance, clamp } = root.LastStandMap;
   const { angleTo, closest } = root.LongNightGeometry;
   const { ROLES, SPECIALTIES, residentName, attackRange, MAX_CAMP_LEVEL, PRIEST_PROMOTION_COST, RIDING, HOURS, RAID_WARNING, CAMP_RANGE, CAMP_ALERT, CAMP_HEAL_PER_SECOND, REFUGEE_REST, REFUGEE_COST, PARTS,
-    BANK_GOAL, MERCHANT_WORKERS, BOSS_DROP_LIMIT, WILDLIFE, STAFF_AWAKEN_COST, SPELLS, MAX_CHAPTER,
+    BANK_GOAL, MERCHANT_WORKERS, BOSS_DROP_LIMIT, WILDLIFE, huntReturnChance, STAFF_AWAKEN_COST, SPELLS, MAX_CHAPTER,
     CRYSTAL_PICKUP_RADIUS, CRYSTAL_PICKUP_FLIGHT, CRYSTAL_PICKUP_FLASH,
     WORKSHOPS, FARM_UPGRADES, TOWER_RANKS, TOOL_RANGE, residentMaxHp, residentIdentity, residentRecord } = root.LongNightRules;
   const { SHOT_HEIGHT } = root.LastStandArena;
@@ -13,6 +13,8 @@
   const nightDefense = root.LongNightDefense;
   const spellbook = root.LongNightSpells;
   const recruitment = root.LongNightRecruitment;
+
+  const STAFF_ASLEEP = '法杖尚未唤醒 · 回篝火旁用魔晶唤醒后才能攻击';
 
   class Realm extends root.LongNightSettlement {
     constructor(canvas, storage = null) {
@@ -71,7 +73,8 @@
       this.foundation = null;
       this.siegeCart = null;
       this.defending = false;
-      this.satelliteNests = [];
+      this.satelliteNests = threats.cornerSatellites(this.map);
+      for (const site of this.satelliteNests) this.claimed.add(site.cell);
       this.startedAt = 0;
       this.openingWaves = 0;
       for (let i = 0; i < 3; i++) this.replaceRefugees();
@@ -91,6 +94,7 @@
       this.lostReason = '';
       this.saveDue = false;
       this.defenseArea = new Set();
+      this.wallChain = null;
       this.defenseVersion = -1;
       this.wallAlerts = new Map();
       this.spells = [];
@@ -101,16 +105,18 @@
       this.staffCooldown = 0;
       this.ashFields = [];
       this.specialtyTarget = null;
-      this.wallRelocation = null;
       this.nightPost = null;
       this.nightPostAiming = false;
     }
 
-    get regionRows() { return REALM_ROWS; }
+    // New chapters use the corner layout (camp in a cliff-backed corner); 'classic' keeps the centred camp.
+    get regionLayout() { return this.layout || 'corner'; }
+
+    get regionRows() { return this.regionLayout === 'corner' ? CORNER_ROWS : REALM_ROWS; }
 
     get enemyPressure() { return threats.pressure(this.day, this.phase); }
 
-    get enemyCapacity() { return Math.ceil(42 * this.enemyPressure); }
+    get enemyCapacity() { return Math.ceil(84 * this.enemyPressure); }
 
     enemyLimit(nest) { return this.enemyCapacity + (nest && expedition.active(this, nest) ? 24 : 0); }
 
@@ -156,7 +162,10 @@
           !this.farmTiles.has(i) && !this.walls.has(i) && !this.planAt(i) && available[i] >= 0 && !this.map.nests.some(n => distance(n, p) < 175);
       };
       for (let n = 0; n < 56; n++) {
-        const turn = preferredAngle === null ? Math.random() * Math.PI * 2 : preferredAngle + (Math.random() - 0.5) * 1.1;
+        // on the corner map look mostly toward the open land in front of the camp
+        const facing = this.map.facing;
+        const turn = preferredAngle !== null ? preferredAngle + (Math.random() - 0.5) * 1.1
+          : facing === undefined ? Math.random() * Math.PI * 2 : facing + (Math.random() - 0.5) * Math.PI * 1.1;
         const range = min + Math.random() * (max - min);
         const i = cell(this.camp.x + Math.cos(turn) * range, this.camp.y + Math.sin(turn) * range);
         if (i >= 0 && matches(i, min, max)) return { ...center(i), cell: i };
@@ -188,9 +197,15 @@
       this.notice(this.touchMode ? '已上马 · 摇杆推到外圈可疾驰' : '已上马 · 按住 Shift 可疾驰');
     }
 
+    // The first three refugee camps: spread around the camp, or fanned across the open land on the corner map.
+    firstRefugeeAngle(n) {
+      const facing = this.map.facing;
+      return facing === undefined ? n * Math.PI * 2 / 3 : facing + (n - 1) * Math.PI / 3;
+    }
+
     replaceRefugees(old = null) {
       const range = old ? Math.min(1010, Math.max(this.territory + 35, 325 + this.relocations * 44)) : 190;
-      const place = this.chooseSite(range, range + (old ? 205 : 110), old ? null : this.map.refugees.length * Math.PI * 2 / 3, !!old);
+      const place = this.chooseSite(range, range + (old ? 205 : 110), old ? null : this.firstRefugeeAngle(this.map.refugees.length), !!old);
       if (!place) return;
       if (old) {
         this.claimed.delete(old.cell);
@@ -278,7 +293,7 @@
       if (!this.parts.explore) return null;
       if (this.night) return { phase: this.phase, fronts: this.raidFronts(this.phase) };
       if (this.phase !== 'day' || this.phaseLeft > RAID_WARNING) return null;
-      const phase = this.day % 3 === 0 ? 'blood' : 'night';
+      const phase = root.LongNightRules.nightPhase(this.day);
       return { phase, fronts: this.raidFronts(phase, this.phaseLeft) };
     }
 
@@ -286,7 +301,8 @@
       if (this.gathering) return this.notice('居民正在集结撤离');
       if (this.raid?.final && !this.raid.returning) return expedition.withdraw(this);
       if (this.night) {
-        if (!this.nightPost) return this.aimNightPost();
+        // V at night rallies the troops to where the king stands; press again for automatic defence
+        if (!this.nightPost) return this.setNightPost(this.player);
         this.clearNightPost();
         return this.notice('已撤回指令，部队恢复自动守营');
       }
@@ -315,7 +331,7 @@
       if (i < 0 || i >= this.nav.length) return { i, problem: '请在地图内选定守位' };
       const at = center(i);
       if (!this.exploration.has(at)) return { i, problem: '请在已探索的地块布防' };
-      if (!this.inTerritory(at, SIZE * 2) && !this.defenseArea.has(i)) return { i, problem: '守位须靠近标记领地或在围墙防区内' };
+      if (!this.inTerritory(at, SIZE * 2) && !this.defenseArea.has(i)) return { i, problem: '守位须靠近营地或在围墙防区内' };
       if (this.nav.field(this.camp.cell, false, true)[i] < 0) return { i, problem: '守位需要可供居民通行的地块' };
       return { i, point: at };
     }
@@ -329,7 +345,7 @@
       }
       this.nightPost = post;
       this.nightPostAiming = false;
-      this.notice('部队正在前往指定守位');
+      this.notice(point === this.player ? '部队向国王所在处集结 · 再按 V 恢复自动守营' : '部队正在前往指定守位');
     }
 
     destroyNest(nest) {
@@ -344,9 +360,8 @@
 
     recruit(site, order = null) {
       if (!recruitment.ready(site)) { if (!order) this.notice('下一名难民尚未抵达'); return null; }
-      const purse = order || this, balance = order ? 'fund' : 'coins';
-      if (purse[balance] < REFUGEE_COST) { if (!order) this.notice(`招募需要 ${REFUGEE_COST} 金币`); return null; }
-      purse[balance] -= REFUGEE_COST;
+      if (this.coins < REFUGEE_COST) { if (!order) this.notice(`招募需要 ${REFUGEE_COST} 金币`); return null; }
+      this.coins -= REFUGEE_COST;
       site.remaining--;
       const person = this.makeResident(site, 'resident');
       person.refugeeOrigin = site.cell;
@@ -403,7 +418,9 @@
         if (this.canUpgradeFarm(farm)) return this.plan('farm', farm, farm);
         return this.notice('需有一座可升阶的农舍');
       }
-      this.promoteResident(person);
+      const upgrade = root.LongNightRules.upgradeFor(person.role);
+      if (upgrade) return this.notice(this.roleUpgraded(person.role) ? '已是高级' + ROLES[person.role].name :
+        root.LongNightRules.WORKSHOP_UPGRADES[upgrade].name + '后全体' + ROLES[person.role].name + '自动升阶');
     }
 
     recordResidentLoss(person, reason = '阵亡') {
@@ -432,13 +449,8 @@
     }
 
     nearbyPromotion() {
-      if (this.gathering) return null;
-      const eligible = (person, d) => d < 56 && this.exploration.has(person) &&
-        (this.canUpgradePriest(person) || this.specialtiesFor(person).length > 0 ||
-          (person.role === 'archer' || person.role === 'warrior') && this.canPromote(person));
-      const selected = this.inspectedResident;
-      if (selected && this.residents.includes(selected) && eligible(selected, distance(this.player, selected))) return selected;
-      return closest(this.player, this.residents, eligible);
+      // promotions follow the workshop upgrades and branches follow the quotas; nothing to hand out one by one
+      return null;
     }
 
     canHireFollower(person) {
@@ -499,16 +511,16 @@
           const crystal = promote.role === 'priest';
           return { kind: 'specialize', site: promote, cost, crystal, label: crystal ? '牧师分支转职' : '选择' + ROLES[promote.role].name + '专精' };
         }
-        const { name, promotion: { cost } } = ROLES[promote.role];
-        return { kind: 'promote', site: promote, cost, label: '升阶' + name + ' · ' + cost + ' 金' };
       }
-      if (!shop && this.nearCamp && this.bankPending && this.buildMode !== 'bank') return { kind: 'bankSite', label: '选址 · 商人银行' };
-      if (!shop && this.nearCamp && !this.workshops.has('archer') && this.buildMode !== 'archer') return { kind: 'workshop', label: '选址 · 猎弓工坊' };
+      if (!shop && this.nearCamp && this.bankPending) return { kind: 'bankSite', label: '开设商人银行' };
+      if (!shop && this.nearCamp && !this.workshops.has('archer') && ![...this.plans.values()].some(p => p.kind === 'archer')) {
+        return { kind: 'workshop', label: '建造猎弓工坊 · ' + WORKSHOPS.archer.price + ' 金' };
+      }
       const soldier = closest(p, this.residents, u => this.canHireFollower(u));
       if (soldier && distance(p, soldier) < shopDistance) {
         return { kind: 'follower', site: soldier, label: soldier.follow ? '解除跟随' : '雇作随从 · 2 金' };
       }
-      if (shop?.kind === 'builder') return { kind: 'maintenance', label: '木匠棚 · 工程预存' };
+      if (shop?.kind === 'builder') return { kind: 'maintenance', label: '木匠棚 · 维修设置' };
       if (shop?.kind === 'priest') return { kind: 'monastery', label: '修道院 · 招募与圣印' };
       if (shop) return { kind: 'personnel', role: shop.kind, label: WORKSHOPS[shop.kind].name + ' · 人员' };
       return null;
@@ -524,7 +536,6 @@
         case 'mount': return this.mountHorse();
         case 'maintenance': return this.openMaintenance();
         case 'monastery': return this.openMonastery();
-        case 'promote': return this.promoteResident(action.site);
         case 'farm': return this.plan('farm', action.site);
         case 'tower': return this.plan('tower', action.site);
         case 'priestUpgrade': return this.upgradePriest(action.site);
@@ -560,9 +571,9 @@
     selectBankSite() {
       if (this.bank) return this.openBank();
       if (!this.bankPending) return this.notice('先护送富商回营');
-      this.sidePanel = 'workshops';
-      this.buildMode = 'bank';
-      this.messageTimer = 0;
+      const site = this.buildingSite('bank');
+      if (site === null) return this.notice('营地旁没有空位');
+      this.plan('bank', center(site));
     }
 
     openBankAt(tile) {
@@ -682,21 +693,58 @@
     chooseSpecialty(key, person = this.specialtyTarget, fromPersonnel = false) {
       if (!this.specialtiesFor(person).includes(key)) return;
       if (fromPersonnel ? !this.canManagePersonnel(person.role) || !this.personnelAvailable(person) : distance(person, this.player) >= 56) return;
+      if (!this.applySpecialty(person, key)) return;
+      if (!fromPersonnel) this.modal = null;
+    }
+
+    applySpecialty(person, key) {
       const currency = person.role === 'priest' ? 'tokens' : 'coins';
       const { cost, name } = SPECIALTIES[key];
-      if (this[currency] < cost) return this.notice(currency === 'coins' ? '金币不足' : '魔晶不足');
+      if (this[currency] < cost) {
+        this.notice(currency === 'coins' ? '金币不足' : '魔晶不足');
+        return false;
+      }
       this[currency] -= cost;
       person.hp = Math.max(1, person.hp + SPECIALTIES[key].hp - residentMaxHp(person));
       person.specialty = key;
-      if (key === 'healer') person.blessings = Math.min(6, (person.blessings ?? 5) + 1);
-      if (!fromPersonnel) this.modal = null;
-      this.notice('已成为' + name);
+      this.notice((person.name || '居民') + ' · 已转职为' + name);
+      return true;
     }
 
-    canUpgradePriest(person) {
-      return person.role === 'priest' && !person.tier && !person.specialty && person.arrived && person.hp > 0 &&
-        this.parts.explore && this.camp.level >= 3 && this.inTerritory(person);
+    // ---- branch quotas (2026-12-11): the player sets how many of each branch they want; advanced
+    // members at the camp are converted one at a time while the money lasts ----
+    branchTarget(key) { return this.workshops.get(SPECIALTIES[key].role)?.branches?.[key] || 0; }
+
+    branchCount(key) {
+      const role = SPECIALTIES[key].role;
+      let count = this.residents.filter(p => p.hp > 0 && p.specialty === key).length;
+      if (role === 'archer') for (const tower of this.towers.values()) if (tower.garrison?.specialty === key) count++;
+      return count;
     }
+
+    setBranchTarget(key, delta) {
+      const shop = this.workshops.get(SPECIALTIES[key].role);
+      if (!shop) return;
+      const branches = shop.branches ??= {};
+      branches[key] = Math.max(0, Math.min(20, (branches[key] || 0) + delta));
+      if (this.camp.level < MAX_CAMP_LEVEL) this.notice(SPECIALTIES[key].name + '名额已记下 · ' + MAX_CAMP_LEVEL + ' 级营地后开始转职');
+      this.autoBranch();
+    }
+
+    autoBranch() {
+      if (this.camp.level < MAX_CAMP_LEVEL) return;
+      for (const key of Object.keys(SPECIALTIES)) {
+        if (this.branchTarget(key) <= this.branchCount(key)) continue;
+        // no need to be at the camp; anyone advanced, home from the refugee camps and not out on an expedition
+        const person = closest(this.camp, this.residents, p => p.role === SPECIALTIES[key].role && p.hp > 0 && p.arrived &&
+          p.tier && !p.specialty && !this.raid?.team.includes(p) && (p.role !== 'priest' || this.parts.explore));
+        const currency = SPECIALTIES[key].role === 'priest' ? 'tokens' : 'coins';
+        if (person && this[currency] >= SPECIALTIES[key].cost) this.applySpecialty(person, key);
+      }
+    }
+
+    // priests are promoted together by the monastery upgrade now
+    canUpgradePriest() { return false; }
 
     upgradePriest(person, fromPersonnel = false) {
       if (!this.canUpgradePriest(person) || !fromPersonnel && distance(person, this.player) >= 56) return;
@@ -753,6 +801,11 @@
 
     attackStaff(assist) {
       if (this.state !== 'playing' || this.modal || this.spellAiming || this.staffCooldown > 0 || this.player.hp <= 0) return;
+      // the king's staff is dormant until awakened with crystals at the fire
+      if (!this.staffAwake) {
+        if (this.message !== STAFF_ASLEEP) this.notice(STAFF_ASLEEP);
+        return;
+      }
       this.player.angle = angleTo(this.player, this.combatAim(assist));
       this.shoot(this.player, this.player.angle, 630, '#b7a1ff');
       this.staffCooldown = this.staffInterval;
@@ -1041,7 +1094,7 @@
         if (flank) return flank;
       }
       if (this.night && (enemy.kind === 'breaker' || enemy.kind === 'cyclops') &&
-        !(victim && distance(enemy, victim) < 38) && !(playerNear && distance(enemy, this.player) < 38)) return this.camp;
+        !(victim && distance(enemy, victim) < 80) && !(playerNear && distance(enemy, this.player) < 80)) return this.camp;
       if (playerNear && (!victim || distance(enemy, this.player) <= distance(enemy, victim))) return this.player;
       return victim || closest(enemy, this.towers.values(), (tower, d) =>
         tower.hp > 0 && d < 55 && this.clearShot(enemy, tower)) || this.camp;
@@ -1147,22 +1200,22 @@
       if (nest.spawn > 0) return;
       const spawn = threats.entry(nest, this.camp), flank = threats.entry(nest, this.camp, spawn);
       if (this.openingNight) {
-        const count = this.day + 1 + Number(this.openingWaves === 0);
+        const count = 2 * (this.day + 1 + Number(this.openingWaves === 0));
         for (let i = 0; i < count; i++) threats.makeEnemy(this, i % 3 === 2 ? flank : spawn, 'grunt');
         this.openingWaves++;
-        nest.spawn = 26;
+        nest.spawn = 36;  // three waves spread over the 90-second night
         return;
       }
       const roles = this.assaultRoster();
       const start = nest.raidRosterIndex || 0;
-      const baseCount = Math.round(3 * this.enemyPressure);
+      const baseCount = Math.round(6 * this.enemyPressure);
       const count = baseCount + Number(start === 0);
       for (let i = 0; i < count; i++) {
         const kind = roles[(start + i) % roles.length];
         threats.makeEnemy(this, kind === 'scout' ? flank : spawn, kind);
       }
       nest.raidRosterIndex = start + count;
-      nest.spawn = 33;
+      nest.spawn = 40;  // three waves a night, each twice the old size
       if (this.day >= 4) threats.spread(this, nest);
     }
 
@@ -1170,7 +1223,7 @@
       const roles = ['grunt', 'grunt', 'scout'];
       if (this.day >= 4) roles.push('breaker');
       if (this.day >= 5) roles.push('ash');
-      if (this.day >= 7) roles.push('priest', 'coffin');
+      if (this.day >= 7) roles.push('priest', 'coffin', 'bat', 'bat');
       return roles;
     }
 
@@ -1180,7 +1233,8 @@
       if (!fronts.length) return;
       if (!wave.left) {
         if ((wave.wait -= dt) > 0) return;
-        wave.left = 25 + Math.min(5, Math.max(0, Math.floor(this.day / 3) - 1));
+        // doubled on 2026-12-11: two waves of 50 or so over the 100-second blood moon
+        wave.left = 2 * (25 + Math.min(5, Math.max(0, Math.floor(this.day / root.LongNightRules.BLOOD_CYCLE) - 1)));
         for (const nest of fronts) if (this.day >= 4) threats.spread(this, nest);
       }
       const roles = this.assaultRoster();
@@ -1195,10 +1249,24 @@
         wave.left--;
         wave.sent++;
       }
-      wave.wait = 35;
+      wave.wait = 50;
     }
 
-    hitEnemy(enemy, damage, source, interrupt = true) {
+    hitEnemy(enemy, damage, source, interrupt = true, kind = null) {
+      const kit = threats.GRUNT_KIT, grunt = enemy.kind === 'grunt' && !enemy.boss;
+      // dusk guard: a tower shield turns aside half of any arrow or bolt that comes from the front
+      if (grunt && enemy.threatTier >= 2 && kind === 'shot' && Number.isFinite(source?.x) &&
+        Math.cos(angleTo(enemy, source) - (enemy.angle || 0)) > kit.shieldArc) {
+        damage *= kit.shieldCut;
+        this.effects.push({ from: { x: enemy.x, y: enemy.y - 14 }, to: { x: enemy.x + Math.cos(enemy.angle || 0) * 10, y: enemy.y - 18 }, life: 0.18, color: '#cdb6f2' });
+      }
+      // thorned watcher: hitting it with a blade or fist pricks the attacker
+      if (grunt && enemy.threatTier === 1 && source?.hp > 0 && this.residents.includes(source) && attackRange(source) <= 60 &&
+        this.clock >= (enemy.thornAt || 0)) {
+        enemy.thornAt = this.clock + kit.thornWait;
+        this.hurt(source, kit.thorns);
+        this.effects.push({ from: enemy, to: source, life: 0.16, color: '#a7c25a' });
+      }
       damage *= 1 + Math.max(source?.blessedAttack > 0 ? 0.25 : 0, source?.grace?.bonus || 0);
       damage *= 1 + (enemy.starSeal?.exposure || 0);
       const nest = enemy.nest;
@@ -1211,6 +1279,7 @@
       if (interrupt && source === this.player && (enemy.wallCharge > 0 || enemy.pounce)) {
         enemy.wallCharge = 0; enemy.pounce = null; enemy.stunned = 0.75; enemy.ability = 2.5;
       }
+      if (enemy.warden !== undefined && source?.hp > 0) enemy.pursuer = source;
       if (!nest || nest.hp <= 0 || !source || source.hp <= 0 || !this.inPursuit(nest, source)) return;
       enemy.pursuer = source;
       if (!nest.alert || nest.reinforced || enemy.boss || expedition.active(this, nest)) return;
@@ -1324,7 +1393,7 @@
         for (const enemy of this.enemies) {
           const d = distance(person, enemy), spread = angleTo(person, enemy) - angle;
           if (enemy.hp <= 0 || d > attackRange(person) || Math.cos(spread) < 0.84 || !this.clearShot(person, enemy, true, wallPass)) continue;
-          this.hitEnemy(enemy, d <= 55 ? 4 : 2, person);
+          this.hitEnemy(enemy, d <= 55 ? 4 : 2, person, true, 'shot');
           this.effects.push({ from: person, to: enemy, life: 0.13, color: '#ffe1a1' });
         }
       } else super.strike(person, target);
@@ -1501,6 +1570,8 @@
           source.carrying = (source.carrying || 0) + gold;
           this.releaseHunt(source);
           source.huntCheckAt = this.clock;
+          // the more it carries, the likelier the archer walks the haul home before hunting on
+          if (Math.random() < huntReturnChance(source.carrying)) source.huntReturning = true;
         }
         return;
       }
@@ -1521,14 +1592,15 @@
       if (person.role === 'builder') return this.build(person, dt);
       if (person.role === 'archer' && (person.huntReturning || person.hp < residentMaxHp(person))) {
         this.releaseHunt(person);
-        person.activity = '受伤回营休整';
+        person.activity = person.hp < residentMaxHp(person) ? '受伤回营休整' : '带猎获回营';
         person.huntReturning = true;
         if (distance(person, this.camp) > 56) return this.travel(person, this.camp, 137, dt);
         if (person.carrying) this.deliverGold(person);
         if (person.hp < residentMaxHp(person)) return;
         person.huntReturning = false;
       }
-      if (person.carrying && person.role !== 'archer') {
+      // farmers keep their harvest until nightfall and hand it in at the fire
+      if (person.carrying && person.role !== 'archer' && person.role !== 'farmer') {
         person.activity = '运送金币';
         if (distance(person, this.camp) > 56) return this.travel(person, this.camp, 120, dt);
         return this.deliverGold(person);
@@ -1561,7 +1633,9 @@
     }
 
     combatTarget(person, range, valid = () => true) {
-      const eligible = (enemy, d) => enemy.hp > 0 && !enemy.retreated && d <= range &&
+      // fliers are out of reach of swords and fists; only ranged attackers can hit them
+      const air = attackRange(person) > 60;
+      const eligible = (enemy, d) => enemy.hp > 0 && !enemy.retreated && d <= range && (air || !enemy.flying) &&
         valid(enemy, d) && this.clearShot(person, enemy);
       const priority = person.specialty === 'darkMage' && closest(person, this.enemies,
         (enemy, d) => (enemy.boss || enemy.kind === 'priest') && eligible(enemy, d));
@@ -1751,7 +1825,7 @@
         tower.cooldown -= dt;
         const enemy = tower.cooldown <= 0 && closest(tower, this.enemies, (e, d) => e.hp > 0 && d < rules.range);
         if (enemy) {
-          this.hitEnemy(enemy, rules.damage, { ...tower, hp: 1 });
+          this.hitEnemy(enemy, rules.damage, { ...tower, hp: 1 }, true, 'shot');
           this.effects.push({ from: tower, to: enemy, color: '#ffe1a1', life: 0.2 });
           tower.cooldown = rules.interval;
         }
@@ -1767,35 +1841,54 @@
           person => person.hp > 0 && ['archer', 'warrior'].includes(person.role));
         const nest = leader && this.raid.target;
         const target = leader || this.camp;
+        const rules = root.LongNightRules.SIEGE_RANKS[cart.rank || 1];
+        if (cart.blast && (cart.blast.time -= dt) <= 0) cart.blast = null;
         cart.walking = false;
         cart.cooldown -= dt;
-        if (nest && nest.hp > 0 && distance(cart, nest) < 205 && !this.coreDefended(nest)) {
+        if (nest && nest.hp > 0 && distance(cart, nest) < rules.range && !this.coreDefended(nest)) {
           if (cart.cooldown <= 0) {
-            threats.damageNest(nest, 16);
+            threats.damageNest(nest, rules.core);
             this.launchSiegeStone(cart, nest);
             cart.cooldown = 2.5;
             if (nest.hp <= 0) this.destroyNest(nest);
           }
         } else {
-          if (leader && this.raid.final && cart.cooldown <= 0) {
-            const enemy = closest(cart, this.enemies, (e, d) => e.hp > 0 && !e.retreated && !e.boss &&
-              e.nest === nest && d <= 205 && this.clearShot(cart, e));
-            if (enemy) {
-              const hit = { x: enemy.x, y: enemy.y };
-              const group = this.enemies.filter(e => e.hp > 0 && !e.retreated && !e.boss && e.nest === nest &&
-                distance(e, hit) <= 46 && this.clearShot(hit, e)).sort((a, b) => distance(a, hit) - distance(b, hit));
-              for (const guard of group.slice(0, 6)) {
-                this.hitEnemy(guard, 6, cart);
-                if (guard.kind !== 'cyclops') guard.stunned = Math.max(guard.stunned || 0, 0.42);
-              }
-              cart.cooldown = 4;
-              this.raid.barrage = { ...hit, size: 46, time: 0.4 };
-              this.launchSiegeStone(cart, hit);
-            }
+          // on any expedition it shells the target nest's guards; parked at the camp it shells raiders at night
+          const guarding = !leader && this.night && distance(cart, this.camp) < 120;
+          if ((leader || guarding) && cart.cooldown <= 0) {
+            const valid = e => e.hp > 0 && !e.retreated && !e.boss && !e.flying && (!nest || e.nest === nest) &&
+              distance(cart, e) <= rules.range;
+            const hit = this.siegeAim(cart, valid, rules.radius);
+            if (hit) this.siegeVolley(cart, hit, rules, valid);
           }
           if (distance(cart, target) > 75) this.travel(cart, target, 105, dt);
         }
       }
+    }
+
+    // a lobbed stone flies over walls; aim where it catches the most monsters
+    siegeAim(cart, valid, radius) {
+      const pool = this.enemies.filter(valid);
+      let best = null, most = 0;
+      for (const enemy of pool) {
+        let count = 0;
+        for (const other of pool) if (distance(enemy, other) <= radius) count++;
+        if (count > most || count === most && best && distance(cart, enemy) < distance(cart, best)) { best = enemy; most = count; }
+      }
+      return best && { x: best.x, y: best.y };
+    }
+
+    siegeVolley(cart, hit, rules, valid) {
+      const group = this.enemies.filter(e => valid(e) && distance(e, hit) <= rules.radius)
+        .sort((a, b) => distance(a, hit) - distance(b, hit)).slice(0, rules.targets);
+      for (const enemy of group) {
+        this.hitEnemy(enemy, rules.damage, cart);
+        if (enemy.kind !== 'cyclops') enemy.stunned = Math.max(enemy.stunned || 0, 0.5);
+      }
+      cart.cooldown = rules.interval;
+      cart.blast = { ...hit, size: rules.radius, time: 0.45 };
+      if (this.raid) this.raid.barrage = { ...hit, size: rules.radius, time: 0.4 };
+      this.launchSiegeStone(cart, hit);
     }
 
     launchSiegeStone(cart, target) {
@@ -1835,6 +1928,9 @@
       threats.updateCarriers(this, dt);
       recruitment.update(this);
       this.updateResidents(dt);
+      this.autoStaff();
+      this.syncRoleTiers();
+      this.autoBranch();
       if (this.inspectedResident && !this.residents.includes(this.inspectedResident)) this.inspectedResident = null;
       for (const person of this.residents) {
         if (person.wardTime > 0) person.wardTime -= dt;
@@ -1845,7 +1941,7 @@
         }
         if (!person.counted && person.arrived) {
           person.counted = true;
-          if (person.merchant) { this.bankPending = true; this.notice('富商已抵达 · 请在工坊栏选择银行位置'); }
+          if (person.merchant) { this.bankPending = true; this.notice('富商已抵达 · 在篝火旁按 F 或在工坊栏开设银行'); }
           else this.rescues++;
         }
       }
@@ -1951,9 +2047,8 @@
       if (code === 'KeyQ' || code === 'KeyE') this.useSpell(code);
       if (code === 'KeyR') this.upgrade();
       if (code === 'KeyM') this.openModal('map');
-      if (code === 'KeyG') this.togglePanel('workshops');
-      if (code === 'KeyU') this.togglePanel('upgrades');
       if (code === 'KeyB') this.openConstruction();
+      if (code === 'Tab' && this.sidePanel) this.cyclePanel();
       if (code === 'KeyT') this.prepareRaid();
       if (code === 'KeyX') this.toggleGather();
       if (code === 'KeyV') this.toggleDefense();
@@ -1966,6 +2061,13 @@
         else if (this.sidePanel) this.setPanel(null);
         else this.openModal('pause');
       }
+    }
+
+    get shiftHeld() { return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'); }
+
+    keyUp(code) {
+      super.keyUp(code);
+      if (code.startsWith('Shift') && !this.shiftHeld) this.wallChain = null;
     }
 
     pointerUp(id, touch, canceled = false, button = 0) {
@@ -2012,9 +2114,26 @@
         }
         return;
       }
-      if (this.buildMode && (button === 2 || touch)) {
-        const height = this.buildMode.startsWith('promote:') ? 18 : 0;
-        return this.buildWall(this.worldPoint(x, y, height));
+      // build mode: left-click (or tap) confirms, right-click leaves the mode
+      if (this.buildMode && button === 2 && !touch) {
+        this.buildMode = null;
+        this.wallChain = null;
+        return;
+      }
+      if (this.buildMode && button === 0 && !touch && this.shiftHeld && this.canDragPlan(this.buildMode)) {
+        // walls and stone upgrades: hold Shift and click corner after corner; each click lays the
+        // segment from the previous corner, and the first click is a single tile
+        const at = this.worldPoint(x, y), chain = this.wallChain?.kind === this.buildMode ? this.wallChain : null;
+        if (!chain) {
+          this.buildWall(at);
+          this.wallChain = { kind: this.buildMode, last: at };
+        } else if (cell(at.x, at.y) !== cell(chain.last.x, chain.last.y) && this.planLine(chain.kind, chain.last, at) !== undefined) {
+          chain.last = at;
+        }
+        return;
+      }
+      if (this.buildMode && (button === 0 || touch)) {
+        return this.buildWall(this.worldPoint(x, y, 0));
       }
       if (touch && !this.sidePanel && !this.nightPostAiming) {
         if (Math.hypot(x - 861, y - 482) <= 50) {

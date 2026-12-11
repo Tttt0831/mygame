@@ -4,7 +4,7 @@
   const { CanvasGame } = root.LastStand;
   const { project, unproject } = root.LastStandArena;
   const { WIDTH, SIZE, clamp, distance, center, cell, region, Navigation, Exploration } = root.LastStandMap;
-  const { ROLES, HOURS, TEAM_MAX, CAMP_RANGE, CAMP_ALERT, residentIdentity } = root.LongNightRules;
+  const { ROLES, HOURS, TEAM_MAX, CAMP_RANGE, CAMP_ALERT, residentIdentity, nightPhase } = root.LongNightRules;
   const { angleTo, closest } = root.LongNightGeometry;
   const PLAYER_RADIUS = 12;
 
@@ -19,7 +19,7 @@
 
     resetSimulation(team) {
       this.resetRuntime();
-      this.map = region(this.regionRows);
+      this.map = region(this.regionRows, this.regionLayout);
       this.camp = this.map.camp;
       this.camp.level = 0;
       this.camp.hp = this.camp.maxHp = 32;
@@ -27,8 +27,8 @@
       this.camera = { x: this.player.x - 480, y: this.player.y - 300 };
       this.residents = team.map(person => this.makeResident(this.camp, person.role, person.id, true));
       this.walls = new Map();
-      this.nav = new Navigation(this.map.ruins, this.walls, this.map.nestCells, this.map.rows);
-      this.exploration = new Exploration(this.map.rows);
+      this.nav = new Navigation(this.map.ruins, this.walls, this.map.nestCells, this.map.rows, this.map.cliffs);
+      this.exploration = new Exploration(this.map.rows, this.map.cliffs);
       this.exploration.reveal(this.player);
       this.coins = 28;
       this.tokens = 0;
@@ -73,6 +73,7 @@
 
     clearInput() {
       this.keys.clear();
+      this.wallChain = null;
       this.pointer.down = false;
       this.pointer.used = false;
       this.joy = null;
@@ -109,7 +110,7 @@
     updateCycle(dt) {
       this.phaseLeft -= dt;
       if (this.phaseLeft > 0) return;
-      if (this.phase === 'day') this.changePhase(this.day % 3 === 0 ? 'blood' : 'night');
+      if (this.phase === 'day') this.changePhase(nightPhase(this.day));
       else this.nextDay();
     }
 
@@ -226,7 +227,8 @@
         p.walking = p.x !== x || p.y !== y;
         if (p.walking) p.angle = Math.atan2(dy, dx);
       }
-      this.camera.x = clamp(p.x - 480, -85, WIDTH - 875);
+      const span = this.map.span ? this.map.span.map(col => col * SIZE) : [0, WIDTH];
+      this.camera.x = clamp(p.x - 480, span[0] - 85, span[1] - 875);
       this.camera.y = clamp(p.y - 300, -90, this.map.rows * SIZE - 690);
       this.exploration.reveal(p);
     }
@@ -256,7 +258,7 @@
     hitShotActor(shot) {
       const enemy = closest(shot, this.enemies, (e, d) => d < (e.hitRadius || 16) && e.hp > 0);
       if (!enemy) return false;
-      this.hitEnemy(enemy, shot.damage || 1, shot.source);
+      this.hitEnemy(enemy, shot.damage || 1, shot.source, true, 'shot');
       return true;
     }
 
@@ -409,7 +411,7 @@
 
     enemySight(enemy, player) {
       if (!player && enemy.kind === 'scout') return 195 + 20 * (enemy.threatTier || 0);
-      return this.night ? (enemy.heavy ? 90 : 125) : player ? 140 : 135;
+      return this.night ? (enemy.heavy ? 120 : 170) : player ? 150 : 140;
     }
 
     updateEnemies(dt) {
@@ -421,23 +423,40 @@
           enemy.ashBomb || enemy.cover?.hp > 0) continue;
         const sight = this.enemySight(enemy, false);
         const localGuard = this.defendsNest(enemy);
-        const assault = !localGuard && (this.night || distance(enemy, this.camp) < CAMP_ALERT);
+        const assault = !localGuard && enemy.warden === undefined && (this.night || distance(enemy, this.camp) < CAMP_ALERT);
         let target;
         if (localGuard) {
           if (enemy.nest.hp <= 0 || !this.inPursuit(enemy.nest, enemy.pursuer)) enemy.pursuer = null;
           target = enemy.pursuer || enemy.home;
+        } else if (enemy.warden !== undefined) {
+          // a nest's warden stands guard by its nest and only leaves it to chase intruders nearby
+          target = enemy.pursuer?.hp > 0 ? enemy.pursuer : enemy.home;
+        } else if (enemy.flying) {
+          target = this.flyerTarget(enemy);
         } else if (enemy.satellite !== undefined && !this.night && enemy.pursuer?.hp > 0 && distance(enemy.home, enemy.pursuer) < (enemy.satelliteRange || 135) + 20) {
           target = enemy.pursuer;
         } else {
+          // monsters lock on to the king or a resident they have spotted and keep after them for a few
+          // seconds instead of drifting back to the walls or the fire, unless someone much closer turns up
           const victim = this.enemyVictim(enemy, sight, assault);
           const playerNear = this.player.hp > 0 && this.player.invuln <= 0 && distance(enemy, this.player) < this.enemySight(enemy, true) &&
             (!assault || this.clearShot(enemy, this.player));
           target = assault ? this.assaultTarget(enemy, playerNear, victim) : playerNear ? this.player : victim || enemy.home;
+          const isPerson = unit => unit === this.player || this.residents.includes(unit);
+          const focus = enemy.focus;
+          const keep = focus && enemy.focusLeft > 0 && focus.hp > 0 && isPerson(focus) && distance(enemy, focus) < sight * 1.6 &&
+            (!assault || this.clearShot(enemy, focus));
+          if (keep && target !== focus && !(isPerson(target) && distance(enemy, target) < distance(enemy, focus) * 0.5)) target = focus;
+          if (keep && target === focus) enemy.focusLeft -= dt;
+          else {
+            enemy.focus = isPerson(target) ? target : null;
+            enemy.focusLeft = enemy.focus ? 4 : 0;
+          }
         }
         if (target === enemy.home && distance(enemy, target) < 15) { enemy.walking = false; continue; }
         if (target !== enemy.home && this.tryRangedAttack(enemy, target)) continue;
         const range = target === this.camp ? 36 : 24;
-        if (distance(enemy, target) < range && target !== enemy.home && this.clearShot(enemy, target)) {
+        if (distance(enemy, target) < range && target !== enemy.home && (enemy.flying || this.clearShot(enemy, target))) {
           enemy.walking = false;
           enemy.angle = angleTo(enemy, target);
           if (enemy.cooldown > 0 || target === this.player && this.player.invuln > 0) continue;
@@ -447,8 +466,9 @@
           if (target === this.player) this.player.invuln = 0.6;
           continue;
         }
-        const goal = assault && target === this.camp ? this.assaultWaypoint(enemy) || target : target;
         const pace = enemy.speed * (enemy.rally > 0 ? 1.15 : 1);
+        if (enemy.flying) { this.fly(enemy, target, pace, dt); continue; }
+        const goal = assault && target === this.camp ? this.assaultWaypoint(enemy) || target : target;
         let wall = this.travel(enemy, goal, pace, dt, assault && this.assaultRoute(enemy));
         if (!wall && !enemy.walking && target !== enemy.home && spellBarriers.length && !this.clearShot(enemy, target)) {
           const barrier = closest(enemy, spellBarriers, (w, d) => w.hp > 0 && d < 88 &&
@@ -464,6 +484,34 @@
         this.loot.push({ x: enemy.x, y: enemy.y, kind: 'tokens', amount: enemy.crystalDrop || (enemy.heavy ? 2 : 1) });
         return false;
       });
+    }
+
+    // fliers pick off the back line first: archers, farmers, builders and priests, then anyone, then the fire.
+    // By day they flutter back to their nest.
+    flyerTarget(enemy) {
+      if (!this.night) return enemy.home || this.camp;
+      const open = (p, d, reach) => p.hp > 0 && !(p.invuln > 0) && d < reach;
+      const focus = enemy.focus;
+      const keep = focus?.hp > 0 && enemy.focusLeft > 0 && distance(enemy, focus) < 420 &&
+        (focus === this.player || this.residents.includes(focus)) && focus;
+      if (keep) return keep;
+      const soft = closest(enemy, this.residents, (p, d) => open(p, d, 380) && p.role !== 'warrior' && p.role !== 'resident');
+      const anyone = soft || closest(enemy, [this.player, ...this.residents], (p, d) => open(p, d, 260));
+      enemy.focus = anyone || null;
+      enemy.focusLeft = anyone ? 5 : 0;
+      return anyone || this.camp;
+    }
+
+    fly(actor, target, speed, dt) {
+      const d = distance(actor, target);
+      actor.walking = d > 1;
+      if (!actor.walking) return;
+      if (actor.focusLeft > 0) actor.focusLeft -= dt;
+      const step = Math.min(d, speed * dt);
+      actor.angle = angleTo(actor, target);
+      actor.x = clamp(actor.x + Math.cos(actor.angle) * step, 10, WIDTH - 10);
+      actor.y = clamp(actor.y + Math.sin(actor.angle) * step, 10, this.map.rows * SIZE - 10);
+      actor.stride = (actor.stride || 0) + step * 0.16;
     }
 
     attackWall(enemy, wall, _dt, damage = enemy.strength) {

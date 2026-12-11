@@ -46,16 +46,16 @@
       progress: game => game.residents.some(p => p.role === 'archer'),
       hint: game => game.workshops.has('archer')
         ? ['靠近猎弓工坊，按 F 打开人员面板，购置一把猎弓。', '关闭面板后，闲置居民会自己领取猎弓，也可在「待转职」指定人选。']
-        : ['在篝火旁按 F 选择猎弓工坊，也可以打开「营地 → 工坊」。', '在领地内的绿框空地右键确认，触屏直接点空地。']
+        : ['在篝火旁按 F 建造猎弓工坊，也可以打开「营地 → 工坊」。', '工坊建在篝火旁的固定位置，点一下就建。']
     },
     {
       title: '营地、金币与农舍',
       setup(game) { addResidents(game, 'builder', 'resident', 'archer'); },
       progress: game => game.camp.level >= 1 && [...game.farms.values()].some(farm => farm.buildLeft === 0),
       hint(game) {
-        if (!game.camp.level) return ['在篝火旁按 R 或点「升级营地」，花 14 金升到一级。', '金币来自狩猎、清理树石和农舍。升级会扩展标记领地。'];
+        if (!game.camp.level) return ['在篝火旁按 R 或点「升级营地」，花 14 金升到一级。', '金币来自狩猎、清理树石和农舍。升级会解锁新建筑。'];
         if (!game.workshops.has('farmer')) return ['从「营地 → 工坊」选择农具棚，再确认选址。', '建筑工人会执行施工，接着在农具棚买一把锄头。'];
-        return ['购买锄头后，农民会在领地内集中自建农舍。', '靠近农舍可用金币升阶，三级营地解锁三级农舍。'];
+        return ['在「营地 → 施工」选「农舍」，在地上框出 2×2 的地块，农民会去搭建。', '农民白天耕作，入夜回营时交钱。靠近农舍可花金币升阶。'];
       }
     },
     {
@@ -76,9 +76,9 @@
       },
       finish(game) { game.nextDay(); },
       hint: (game, lesson) => lesson.night
-        ? [game.touchMode ? '点右上角「选择守位」，轻触城墙内侧的空地。' : '右键点击城墙内侧的空地，指挥队伍布防。',
-          '战士留在墙内堵口，弓箭手能越过守位旁的一段墙。按 V 或点「撤回」恢复自动守营。']
-        : ['按 B 打开「施工」并选择木墙，在空地右键确认。', '等建筑工人完工后会开始一场短夜袭。']
+        ? [game.touchMode ? '点右上角「集合」让队伍到国王身边，或点「选位」再轻触城墙内侧。' : '站到城墙内侧按 V 集合队伍，或右键点击空地指定守位。',
+          '战士留在墙内堵口，弓箭手能越过守位旁的一段墙。再按 V 或点「撤回」恢复自动守营。']
+        : ['按 B 打开「施工」并选择木墙，在空地左键确认；按住 Shift 依次点拐点可连成一排。', '等建筑工人完工后会开始一场短夜袭。']
     },
     {
       title: '黑马与引龙古符',
@@ -140,7 +140,7 @@
     {
       title: '富商与银行',
       setup(game) {
-        game.merchantSite = game.chooseSite(135, 185, Math.PI / 2, true);
+        game.merchantSite = game.chooseSite(135, 185, game.map.facing ?? Math.PI / 2, true);
         if (game.merchantSite) {
           game.claimed.add(game.merchantSite.cell);
           reveal(game, game.merchantSite);
@@ -153,7 +153,7 @@
       result: ['已收到利息。正式战役累计 50 金利息可获得商盟金印。'],
       hint(game) {
         if (game.merchantSite) return [`正式战役有 ${MERCHANT_WORKERS} 名转职居民后，富商才会出现。`, '跟随标记，靠近按 F 花 30 金营救富商，护送他回营。'];
-        if (game.bankPending) return ['打开「营地 → 工坊」给商人银行选址。', '靠近银行后按 F 或点互动按钮，打开存款面板。'];
+        if (game.bankPending) return ['在篝火旁按 F 或在「营地 → 工坊」开设商人银行。', '靠近银行后按 F 或点互动按钮，打开存款面板。'];
         if (!game.bank) return ['富商走得比普通难民慢，跟着他回主营地。', '富商安全抵达后才能开银行。'];
         return ['在银行面板存入 10 金，再关闭面板。', '每天可存一次，练习会直接跳到次日清晨结息。'];
       }

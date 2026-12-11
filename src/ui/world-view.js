@@ -259,28 +259,333 @@
     if (seed % 2) art.rect(c, at.x - 9 + seed % 13, at.y - 4 + seed % 7, 3, 1, '#d2ece28c');
   }
 
+  // ---- Corner map mountains and sea ----------------------------------------------------------
+  // Mountains are tiered plateaus: sheer, faceted rock walls rising straight off the ground to wide,
+  // flat grassy tops with pines. Height steps up with distance from open land (blended with a
+  // coarse noise so the tiers form blobby mesas rather than rings), so the rim facing the camp is
+  // the lowest step and the tallest tablelands sit deep in the range or above the sea.
+  const PLATEAU_HEIGHTS = [0, 44, 80, 116];
+  const STRATA = [24, 58, 94];
+  const CLIFF_ROCK = ['#9c9282', '#82796b', '#696157', '#524c44', '#403b35'];
+  const PLATEAU_TOP = [null, ['#5b7841', '#53703c'], ['#628046', '#5a7740'], ['#6a894c', '#617f46']];
+
+  function hash2(a, b) {
+    let h = Math.imul(a, 374761393) + Math.imul(b, 668265263) | 0;
+    h = Math.imul(h ^ h >>> 13, 1274126177);
+    return ((h ^ h >>> 16) >>> 0) / 4294967296;
+  }
+
+  function valueNoise(col, row, scale) {
+    const gx = col / scale, gy = row / scale, x0 = Math.floor(gx), y0 = Math.floor(gy);
+    const fx = gx - x0, fy = gy - y0, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    const a = hash2(x0, y0), b = hash2(x0 + 1, y0), c = hash2(x0, y0 + 1), d = hash2(x0 + 1, y0 + 1);
+    return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+  }
+
+  function quad(c, points, fill) {
+    c.fillStyle = fill;
+    c.beginPath(); c.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) c.lineTo(points[i].x, points[i].y);
+    c.closePath(); c.fill();
+  }
+
+  // tier from distance into the rock, blended with coarse noise so the steps form blobby mesas
+  function plateauTier(d, col, row) {
+    const score = (d - 1) * 0.8 + (valueNoise(col, row, 4.5) - 0.5) * 1.6;
+    return score < 1 ? 1 : score < 2.6 ? 2 : 3;
+  }
+
+  // Past the grid the range keeps going so the map edge never shows a void: off the west, east and
+  // north edges the plateaus keep stepping up away from the land; off the south edge (toward the
+  // camera) they continue level so no new wall rises in front of the field. Sea continues as sea.
+  function outerTerrain(game, depths, col, row) {
+    const lastRow = game.map.rows - 1, cc = clamp(col, 0, COLS - 1), cr = clamp(row, 0, lastRow), edge = index(cc, cr);
+    if (game.map.sea?.has(edge)) return { edge, sea: true, H: 0, tier: 0 };
+    const base = game.nav.cliffs.has(edge) ? Math.max(1, depths.rock[edge] < 0 ? 9 : depths.rock[edge]) : 1;
+    const tier = row > lastRow && col === cc ? Math.max(1, depths.tier[edge]) : plateauTier(base + Math.abs(col - cc) + Math.max(0, cr - row), col, row);
+    return { edge, sea: false, H: PLATEAU_HEIGHTS[tier], tier };
+  }
+
+  // plateau height per tile and sea depth per tile, cached per map
+  const terrainDepths = new WeakMap();
+  function depthsFor(game) {
+    const cliffs = game.nav.cliffs, sea = game.map.sea || new Set();
+    const cached = terrainDepths.get(cliffs);
+    if (cached) return cached;
+    const rows = game.map.rows, total = COLS * rows;
+    const flood = (inside) => {
+      const depth = new Int16Array(total).fill(-1), queue = [];
+      for (let i = 0; i < total; i++) if (!inside(i)) { depth[i] = 0; queue.push(i); }
+      for (let head = 0; head < queue.length; head++) {
+        const i = queue[head], x = i % COLS;
+        for (const j of [x > 0 ? i - 1 : -1, x < COLS - 1 ? i + 1 : -1, i - COLS, i + COLS]) {
+          if (j < 0 || j >= total || depth[j] >= 0 || !inside(j)) continue;
+          depth[j] = depth[i] + 1; queue.push(j);
+        }
+      }
+      return depth;
+    };
+    const rock = flood(i => cliffs.has(i) && !sea.has(i));
+    const height = new Int16Array(total), tier = new Uint8Array(total);
+    for (let i = 0; i < total; i++) {
+      if (!cliffs.has(i) || sea.has(i)) continue;
+      tier[i] = plateauTier(rock[i] < 0 ? 9 : rock[i], i % COLS, Math.floor(i / COLS));
+      height[i] = PLATEAU_HEIGHTS[tier[i]];
+    }
+    const result = { height, tier, rock, water: flood(i => sea.has(i)), shore: sea.size ? flood(i => !sea.has(i)) : null };
+    terrainDepths.set(cliffs, result);
+    return result;
+  }
+
+  // tile corners wobble (shared between neighbours) so plateau rims are ragged, not ruled lines
+  function plateauCorner(p, col, row, dc, dr, rows) {
+    const cx = col + dc, cy = row + dr;
+    const jx = (hash2(cx * 3 + 1, cy * 7 + 2) - 0.5) * 16, jy = (hash2(cx * 5 + 3, cy * 11 + 5) - 0.5) * 16;
+    return { x: p.x - 20 + dc * 40 + jx, y: p.y - 20 + dr * 40 + jy };
+  }
+
+  // plateau projection: raised points lean slightly away from the screen centre, a cheap
+  // perspective that lets the camera see east and west cliff walls as well as south ones
+  function pz(x, y, z) {
+    const q = project(x, y, z);
+    q.x += (q.x - 480) * z * 0.0009;
+    return q;
+  }
+
+  const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+
+  // a rock wall from z0 up to z1 along a -> b, eased into the ground: faceted columns with strata,
+  // moss and hanging grass, darkening and greening toward the foot, over a talus slope of scree
+  // and grass that spills out onto the ground below. (ox, oy) is the outward normal.
+  const VEIL = 'rgba(15,23,22,0.66)';
+  function cliffFace(c, a, b, z0, z1, nx, ox, oy, seed, veil) {
+    const light = nx < -0.35 ? 0 : nx > 0.35 ? 2 : 1, cols = 3, tall = z1 - z0;
+    let t0 = 0;
+    for (let k = 0; k < cols; k++) {
+      const t1 = k === cols - 1 ? 1 : (k + 1) / cols + (hash2(seed, k) - 0.5) * 0.14;
+      const pa = lerp(a, b, t0), pb = lerp(a, b, t1), pm = lerp(pa, pb, 0.2 + hash2(seed, k + 9) * 0.15);
+      const tone = Math.min(4, light + (hash2(seed * 5 + k, 3) < 0.4 ? 1 : 0));
+      quad(c, [pz(pa.x, pa.y, z0), pz(pb.x, pb.y, z0), pz(pb.x, pb.y, z1), pz(pa.x, pa.y, z1)], CLIFF_ROCK[tone]);
+      quad(c, [pz(pa.x, pa.y, z0), pz(pm.x, pm.y, z0), pz(pm.x, pm.y, z1), pz(pa.x, pa.y, z1)], CLIFF_ROCK[Math.max(0, tone - 1)]);
+      // moss clinging to a ledge partway up
+      if (hash2(seed, k + 40) < 0.45) {
+        const zm = z0 + tall * (0.3 + hash2(seed, k + 41) * 0.4), q0 = lerp(pa, pb, 0.15), q1 = lerp(pa, pb, 0.75);
+        quad(c, [pz(q0.x, q0.y, zm), pz(q1.x, q1.y, zm - 2), pz(q1.x, q1.y, zm + 4), pz(q0.x, q0.y, zm + 6)], '#56703c');
+      }
+      t0 = t1;
+    }
+    for (const z of STRATA) if (z > z0 + 6 && z < z1 - 8) line(c, pz(a.x, a.y, z), pz(b.x, b.y, z), '#3e3a3488', 2);
+    // the lower wall picks up shade and green from the ground
+    const fade = Math.min(tall, 22);
+    quad(c, [pz(a.x, a.y, z0), pz(b.x, b.y, z0), pz(b.x, b.y, z0 + fade), pz(a.x, a.y, z0 + fade)], '#2f3d2550');
+    // grass lip with long and short drips of hanging grass
+    quad(c, [pz(a.x, a.y, z1 - 5), pz(b.x, b.y, z1 - 5), pz(b.x, b.y, z1), pz(a.x, a.y, z1)], '#4a6536');
+    for (let k = 0; k < 4; k++) {
+      const q = lerp(a, b, 0.08 + k * 0.24 + hash2(seed, k + 20) * 0.1), top = pz(q.x, q.y, z1 - 4);
+      art.rect(c, top.x - 1, top.y, 3, 3 + Math.floor(hash2(seed, k + 30) * (k % 2 ? 6 : 16)), k % 2 ? '#4a6536' : '#425c31');
+    }
+    // talus: a ragged slope of scree from the wall foot out onto the ground, grassing over at its edge
+    const steps = 4, rise = Math.min(tall * 0.5, 26), foot = [], outer = [];
+    for (let k = 0; k <= steps; k++) {
+      const q = lerp(a, b, k / steps), reach = 14 + hash2(seed, k + 50) * 12;
+      foot.push({ ...q, z: z0 + rise * (0.65 + hash2(seed, k + 60) * 0.35) });
+      outer.push({ x: q.x + ox * reach, y: q.y + oy * reach, z: z0 });
+    }
+    const ring = (from, to, t, z) => from.map((q, k) => { const m = lerp(q, to[k], t); return pz(m.x, m.y, z(q, k)); });
+    const edge = outer.map(q => pz(q.x, q.y, z0));
+    quad(c, [...edge, ...foot.map(q => pz(q.x, q.y, q.z)).reverse()], light === 0 ? '#6e6656' : '#615a4c');
+    quad(c, [...edge, ...ring(foot, outer, 0.5, q => z0 + (q.z - z0) * 0.5).reverse()], '#5a744380');
+    quad(c, [...edge, ...ring(foot, outer, 0.78, q => z0 + (q.z - z0) * 0.22).reverse()], '#4d673a');
+    for (let k = 0; k < 3; k++) {
+      const t = 0.1 + k * 0.3 + hash2(seed, k + 70) * 0.12, base = lerp(a, b, t), d = 4 + hash2(seed, k + 80) * 16;
+      const at = pz(base.x + ox * d, base.y + oy * d, z0 + rise * Math.max(0, 1 - d / 22) * 0.6), size = 2 + Math.floor(hash2(seed, k + 90) * 3);
+      art.rect(c, at.x - size, at.y - size, size * 2, size + 1, '#8d8473');
+      art.rect(c, at.x - size, at.y, size * 2, 1, '#3f3a33');
+    }
+    if (veil) {
+      quad(c, [pz(a.x, a.y, z0), pz(b.x, b.y, z0), pz(b.x, b.y, z1), pz(a.x, a.y, z1)], VEIL);
+      quad(c, [...edge, ...foot.map(q => pz(q.x, q.y, q.z)).reverse()], VEIL);
+    }
+  }
+
+  // veil: the tile is still in the fog, so only its dark silhouette shows
+  function drawPlateau(c, p, col, row, seed, terrain, clock, veil) {
+    const { H, tier, n, e, s, w, rows } = terrain;
+    const nw = plateauCorner(p, col, row, 0, 0, rows), ne = plateauCorner(p, col, row, 1, 0, rows);
+    const se = plateauCorner(p, col, row, 1, 1, rows), sw = plateauCorner(p, col, row, 0, 1, rows);
+    // walls on edges that face the camera and drop to something lower
+    [[nw, ne, n], [ne, se, e], [se, sw, s], [sw, nw, w]].forEach(([a, b, below], side) => {
+      if (below >= H) return;
+      // draw only walls that face the camera: their screen quad winds the same way as a south wall
+      const q = [pz(a.x, a.y, below), pz(b.x, b.y, below), pz(b.x, b.y, H), pz(a.x, a.y, H)];
+      let area = 0;
+      for (let k = 0; k < 4; k++) area += q[k].x * q[(k + 1) % 4].y - q[(k + 1) % 4].x * q[k].y;
+      const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+      if (area > 40) cliffFace(c, a, b, below, H, dy / len, dy / len, -dx / len, seed * 4 + side, veil);
+    });
+    const top = PLATEAU_TOP[tier], face = [nw, ne, se, sw].map(q => pz(q.x, q.y, H));
+    quad(c, face, top[seed % 4 === 0 ? 1 : 0]);
+    if (veil) {
+      quad(c, face, VEIL);
+      if (s < H) line(c, pz(se.x, se.y, H), pz(sw.x, sw.y, H), '#33433a', 2);
+      return;
+    }
+    if (seed % 3 === 1) {
+      const q = lerp(lerp(nw, se, 0.3 + seed % 5 * 0.06), ne, 0.2);
+      quad(c, [pz(q.x - 9, q.y - 5, H), pz(q.x + 8, q.y - 6, H), pz(q.x + 10, q.y + 5, H), pz(q.x - 7, q.y + 6, H)], top[1]);
+    }
+    if (seed % 6 === 2) art.rect(c, pz(p.x - 8 + seed % 11, p.y, H).x, pz(p.x, p.y - 6 + seed % 9, H).y, 4, 2, '#8ea866');
+    // rims: a sunlit lip on south and west drops, a dark seam where the top falls away behind
+    if (s < H) line(c, pz(se.x, se.y, H), pz(sw.x, sw.y, H), '#8eaa62', 2);
+    if (w < H) line(c, pz(sw.x, sw.y, H), pz(nw.x, nw.y, H), '#7f9b58', 2);
+    if (n < H) line(c, pz(nw.x, nw.y, H), pz(ne.x, ne.y, H), '#2f3b26', 2);
+    if (e < H) line(c, pz(ne.x, ne.y, H), pz(se.x, se.y, H), '#36452c', 2);
+    // pines and boulders on the tableland, thicker away from the rim
+    const inner = n >= H && e >= H && s >= H && w >= H;
+    if (seed % (inner ? 3 : 6) === 0) art.tree(c, pz(p.x - 6 + seed % 13, p.y - 4 + seed % 9, H), seed, seed % 4 !== 1, clock);
+    if (inner && seed % 7 === 4) art.tree(c, pz(p.x + 9 - seed % 7, p.y + 8, H), seed + 5, true, clock);
+    if (seed % 9 === 5) art.stone(c, pz(p.x + 4 - seed % 9, p.y + 2, H), seed);
+  }
+
+  const SEA = ['#3d8790', '#2f6e80', '#265a70', '#1e4a62'];
+  function seaTile(c, p, seed, depth, coast, clock) {
+    plane(c, p.x - 20, p.y - 20, 40, 40, 0, SEA[Math.min(3, Math.max(0, depth - 1))]);
+    if (seed % 3 === 0) plane(c, p.x - 15 + seed % 17, p.y - 10 + seed % 13, 12, 4, 0, '#1a3d5226');
+    // drifting wave crests
+    const t = clock * 0.7 + seed * 0.41, glow = 0.5 + Math.sin(t * 1.7) * 0.5;
+    if (seed % 2 === 0) {
+      const drift = (t * 3) % 16;
+      plane(c, p.x - 14 + seed % 13 + drift, p.y - 8 + seed % 11, 8, 2, 0, `rgba(190,228,232,${(0.12 + glow * 0.28).toFixed(2)})`);
+    }
+    if (seed % 5 === 1) plane(c, p.x - 4 - seed % 9, p.y + 6, 5, 2, 0, `rgba(190,228,232,${(0.08 + (1 - glow) * 0.22).toFixed(2)})`);
+    // surf breaking on the shore
+    if (!(coast.north || coast.south || coast.west || coast.east)) return;
+    const swell = 3 + Math.sin(clock * 1.9 + seed * 0.7) * 1.5, foam = '#d9efe9b0', wash = '#a7d6d44d';
+    if (coast.north) { plane(c, p.x - 20, p.y - 20, 40, swell, 0, foam); plane(c, p.x - 20, p.y - 20 + swell, 40, 4, 0, wash); }
+    if (coast.south) { plane(c, p.x - 20, p.y + 20 - swell, 40, swell, 0, foam); plane(c, p.x - 20, p.y + 16 - swell, 40, 4, 0, wash); }
+    if (coast.west) { plane(c, p.x - 20, p.y - 20, swell, 40, 0, foam); plane(c, p.x - 20 + swell, p.y - 20, 4, 40, 0, wash); }
+    if (coast.east) { plane(c, p.x + 20 - swell, p.y - 20, swell, 40, 0, foam); plane(c, p.x + 16 - swell, p.y - 20, 4, 40, 0, wash); }
+  }
+
+  // land near the sea turns to sand: a full beach on the first tile, then sand breaking up into
+  // grass over the next two, the patches leaning toward the water
+  const SAND = ['#c4b07c', '#bba774', '#cbb985'];
+  function sandShore(c, p, seed, d, toward) {
+    if (d === 1) {
+      plane(c, p.x - 20, p.y - 20, 40, 40, 0, SAND[seed % 3]);
+      if (seed % 2) plane(c, p.x - 12 + seed % 11, p.y - 9 + seed % 7, 5, 3, 0, '#ddcc9c');
+      if (seed % 3 === 0) plane(c, p.x + 4 - seed % 9, p.y + 5, 6, 2, 0, '#a8956a');
+      if (seed % 5 === 2) plane(c, p.x - 4, p.y - 2, 4, 3, 0, '#e8dcc0');  // shell
+      return;
+    }
+    const [dx, dy] = toward, cover = d === 2 ? 22 : 9;
+    // a ragged band of sand on the side facing the sea
+    for (let k = 0; k < 4; k++) {
+      const reach = cover + hash2(seed, k) * (d === 2 ? 10 : 7), along = -20 + k * 10;
+      if (dx) plane(c, dx > 0 ? p.x + 20 - reach : p.x - 20, p.y + along, reach, 10, 0, d === 2 ? '#c0ab78e6' : '#bda97699');
+      else plane(c, p.x + along, dy > 0 ? p.y + 20 - reach : p.y - 20, 10, reach, 0, d === 2 ? '#c0ab78e6' : '#bda97699');
+    }
+    if (d === 2 && seed % 2) plane(c, p.x - 10 + seed % 13, p.y - 6 + seed % 9, 7, 4, 0, '#bba774cc');
+  }
+
+  // a sand beach along land that meets the sea
+  function beach(c, p, seed, north, south, west, east) {
+    const sand = '#b9a676', wet = '#8e8665';
+    if (north) { plane(c, p.x - 20, p.y - 20, 40, 9, 0, sand); plane(c, p.x - 20, p.y - 20, 40, 3, 0, wet); }
+    if (south) { plane(c, p.x - 20, p.y + 11, 40, 9, 0, sand); plane(c, p.x - 20, p.y + 17, 40, 3, 0, wet); }
+    if (west) { plane(c, p.x - 20, p.y - 20, 9, 40, 0, sand); plane(c, p.x - 20, p.y - 20, 3, 40, 0, wet); }
+    if (east) { plane(c, p.x + 11, p.y - 20, 9, 40, 0, sand); plane(c, p.x + 17, p.y - 20, 3, 40, 0, wet); }
+    if (seed % 3 === 0) plane(c, p.x - 6 + seed % 9, p.y - 4 + seed % 7, 3, 2, 0, '#d8c99a');
+  }
+
+  // soft shadow on open ground along the foot of neighbouring mountains
+  function cliffShade(c, p, north, south, west, east) {
+    for (const [size, shade] of [[18, 'rgba(12,10,8,0.1)'], [9, 'rgba(12,10,8,0.14)']]) {
+      if (north) plane(c, p.x - 20, p.y - 20, 40, size, 0, shade);
+      if (south) plane(c, p.x - 20, p.y + 20 - size * 0.6, 40, size * 0.6, 0, shade);
+      if (west) plane(c, p.x - 20, p.y - 20, size, 40, 0, shade);
+      if (east) plane(c, p.x + 20 - size, p.y - 20, size, 40, 0, shade);
+    }
+  }
+
   function terrain(game, queue) {
     const c = game.ctx, from = game.worldPoint(-90, 55), to = game.worldPoint(1040, 650);
-    const x0 = clamp(Math.floor(from.x / SIZE), 0, COLS - 1), x1 = clamp(Math.floor(to.x / SIZE), 0, COLS - 1);
-    const lastRow = game.map.rows - 1;
-    const y0 = clamp(Math.floor(from.y / SIZE), 0, lastRow), y1 = clamp(Math.floor(to.y / SIZE), 0, lastRow);
+    const lastRow = game.map.rows - 1, outer = game.nav.cliffs.size > 0;
+    // corner maps draw past the grid edge (the range and the sea carry on); others stop at it
+    const fit = (v, max) => outer ? v : clamp(v, 0, max);
+    const x0 = fit(Math.floor(from.x / SIZE), COLS - 1), x1 = fit(Math.floor(to.x / SIZE), COLS - 1);
+    const y0 = fit(Math.floor(from.y / SIZE), lastRow), groundEnd = fit(Math.floor(to.y / SIZE), lastRow);
+    const y1 = outer ? groundEnd + 4 : groundEnd;
     if (!groundStyles.has(game.map)) groundStyles.set(game.map, []);
     const styles = groundStyles.get(game.map);
+    const cliffs = game.nav.cliffs, sea = game.map.sea, depths = cliffs.size ? depthsFor(game) : null;
     const known = (col, row) => col < 0 || row < 0 || col >= COLS || row > lastRow ||
       game.exploration.has(center(index(col, row)));
+    const solid = (col, row) => col < 0 || col >= COLS || row < 0 || row > lastRow || cliffs.has(index(col, row));
+    const rock = (col, row) => solid(col, row) && !(sea && sea.has(index(col, row)));
+    const wet = (col, row) => !!sea && col >= 0 && col < COLS && row >= 0 && row <= lastRow && sea.has(index(col, row));
+    // mountains can't be walked, so a rock tile counts as seen once land near it is explored
+    const nearSeen = (col, row, r) => {
+      for (let dr = -r; dr <= r; dr++) for (let dc = -r; dc <= r; dc++) {
+        const c2 = clamp(col + dc, 0, COLS - 1), r2 = clamp(row + dr, 0, lastRow);
+        if (game.exploration.has(center(index(c2, r2)))) return true;
+      }
+      return false;
+    };
+    // plateau height at any tile, on or off the grid
+    const heightAt = (col, row) => col >= 0 && col < COLS && row >= 0 && row <= lastRow
+      ? depths.height[index(col, row)] : outerTerrain(game, depths, col, row).H;
+    const plateau = (col, row, pos, p, seed, H, tier, veil) => {
+      plane(c, p.x - 20, p.y - 20, 40, 40, 0, veil ? UNKNOWN[seed % 4] : '#2e2b27');
+      const info = { H, tier, n: heightAt(col, row - 1), e: heightAt(col + 1, row), s: heightAt(col, row + 1), w: heightAt(col - 1, row), rows: lastRow + 1 };
+      queue({ x: pos.x, y: pos.y + 19 }, () => drawPlateau(c, p, col, row, seed, info, game.clock, veil), 0, H + 40, true);
+    };
     for (let row = y0; row <= y1; row++) {
       for (let col = x0; col <= x1; col++) {
-        const i = index(col, row), seed = (col * 93 + row * 183 + (col ^ row) * 97) % 127;
+        const seed = ((col * 93 + row * 183 + (col ^ row) * 97) % 127 + 127) % 127;
+        if (col < 0 || col >= COLS || row < 0 || row > lastRow) {
+          const pos = { x: (col + 0.5) * SIZE, y: (row + 0.5) * SIZE }, p = game.local(pos);
+          const out = outerTerrain(game, depths, col, row);
+          const seen = out.sea ? game.exploration.has(center(out.edge)) : nearSeen(clamp(col, 0, COLS - 1), clamp(row, 0, lastRow), 3);
+          if (out.sea) {
+            if (row > groundEnd) continue;
+            if (seen) seaTile(c, p, seed, 4, {}, game.clock);
+            else unexploredTile(c, p, seed);
+          } else plateau(col, row, pos, p, seed, out.H, out.tier, !seen);
+          continue;
+        }
+        const i = index(col, row);
         const pos = center(i);
         const p = game.local(pos);
+        if (row > groundEnd && !(cliffs.has(i) && !(sea && sea.has(i)))) continue;
         if (!game.exploration.has(pos)) {
-          unexploredTile(c, p, seed);
+          // mountains show through the fog as dark silhouettes, so explored plateaus never end in a hole
+          if (depths && cliffs.has(i) && !sea?.has(i)) plateau(col, row, pos, p, seed, depths.height[i], depths.tier[i], !nearSeen(col, row, 2));
+          else unexploredTile(c, p, seed);
+          continue;
+        }
+        if (sea && sea.has(i)) {
+          const coast = { north: row > 0 && !wet(col, row - 1), south: row < lastRow && !wet(col, row + 1),
+            west: col > 0 && !wet(col - 1, row), east: col < COLS - 1 && !wet(col + 1, row) };
+          seaTile(c, p, seed, depths.water[i], coast, game.clock);
+          continue;
+        }
+        if (cliffs.has(i)) {
+          plateau(col, row, pos, p, seed, depths.height[i], depths.tier[i], false);
           continue;
         }
         const at = game.screen(pos);
         const path = pathAt(game, pos);
         styles[i] ??= art.groundStyle(col, row, seed);
         art.groundTile(c, p, at, seed, path, game.defenseArea.has(i), styles[i], game.clock);
+        const shore = depths?.shore ? depths.shore[i] : 0;
+        if (shore > 0 && shore <= 3 && !path && styles[i].biome !== 4) {
+          const nearer = [[0, -1], [0, 1], [-1, 0], [1, 0]].find(([dc, dr]) => {
+            const c2 = col + dc, r2 = row + dr;
+            return c2 >= 0 && c2 < COLS && r2 >= 0 && r2 <= lastRow && depths.shore[index(c2, r2)] === shore - 1;
+          }) || [0, -1];
+          sandShore(c, p, seed, shore, nearer);
+        }
         if (styles[i].biome === 4 && !path) {
           const dry = (dc, dr) => {
             const col2 = col + dc, row2 = row + dr;
@@ -290,6 +595,10 @@
             return styles[j].biome !== 4 || !!pathAt(game, center(j));
           };
           shoreline(c, p, seed, dry(0, -1), dry(0, 1), dry(-1, 0), dry(1, 0));
+        }
+        if (cliffs.size) {
+          cliffShade(c, p, rock(col, row - 1), rock(col, row + 1), rock(col - 1, row), rock(col + 1, row));
+          if (sea) beach(c, p, seed, wet(col, row - 1), wet(col, row + 1), wet(col - 1, row), wet(col + 1, row));
         }
         fogEdge(c, p, !known(col, row - 1), !known(col, row + 1), !known(col - 1, row), !known(col + 1, row));
         if (!path && game.map.brush.has(i)) queue(pos, drawAt => art.tree(c, drawAt, seed, true, game.clock), 21);
@@ -507,14 +816,28 @@
     }
   }
 
+  function dashed(c, x, y, w, d, color, fill) {
+    const points = [project(x, y, 0), project(x + w, y, 0), project(x + w, y + d, 0), project(x, y + d, 0)];
+    if (fill) quad(c, points, fill);
+    c.save();
+    c.setLineDash([6, 4]);
+    c.strokeStyle = color; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(points[0].x, points[0].y);
+    for (const q of points.slice(1)) c.lineTo(q.x, q.y);
+    c.closePath(); c.stroke();
+    c.restore();
+  }
+
   function world(game, aiming, preview, interaction) {
     const c = game.ctx, entries = [];
     captionQueue = [];
     c.fillStyle = '#0f1716'; c.fillRect(0, 0, 960, 600);
-    function add(point, draw, shade = 0) {
-      if (!game.exploration.has(point)) return;
+    // `lift` is how far the drawing rises above its foot, so tall terrain below the screen still shows;
+    // `always` draws it even in the fog or off the grid (mountain silhouettes)
+    function add(point, draw, shade = 0, lift = 0, always = false) {
+      if (!always && !game.exploration.has(point)) return;
       const p = game.screen(point);
-      if (p.x < -107 || p.x > 1067 || p.y < 39 || p.y > 638) return;
+      if (p.x < -107 || p.x > 1067 || p.y < 39 || p.y - lift > 638) return;
       if (shade) art.shadow(c, p, shade, 9);
       entries.push({ y: point.y, render: () => draw(p) });
     }
@@ -538,9 +861,11 @@
     if (game.crystalPickups.length || game.loot.some(item => item.kind === 'tokens' && distance(item, game.player) < CRYSTAL_PICKUP_RADIUS + 45)) {
       circle(game, game.player, CRYSTAL_PICKUP_RADIUS, '#c9a5ee6e');
     }
-    if (game.exploration.has(game.camp) && distance(game.camp, game.player) < 1000) {
-      const camp = game.local(game.camp), half = game.territory;
-      plane(c, camp.x - half, camp.y - half, half * 2, half * 2, 0, '#efd89608', '#e7c88f99');
+    // with the workshops page open, the empty fixed spots around the camp are outlined and named
+    if (game.sidePanel === 'workshops') for (const site of game.openSites()) {
+      const at = game.local(center(site.cell));
+      dashed(c, at.x - SIZE / 2 + 2, at.y - SIZE / 2 + 2, SIZE - 4, SIZE - 4, '#f3d27acc', '#f3d27a14');
+      caption(game, game.screen(center(site.cell)), site.name, '#f3d27a', 26);
     }
     for (const n of game.map.nests) if (game.exploration.has(n) && distance(n, game.player) < 1080) {
       circle(game, n, threats.radius(n), n.hp <= 0 ? '#716a7442' : n.alert ? '#ef9475' : '#aa7787a3', n.hp > 0 ? n.alert ? '#b75d6c22' : '#b75d6c12' : null);
@@ -549,6 +874,9 @@
         const state = n.hp <= 0 ? '修复中' : (game.coreDefended(n) ? '核心受保护' : '核心暴露') + ' · ' + Math.ceil(n.hp);
         caption(game, p, ['裂岩魔窟', '暮翼魔窟', '腐冠魔窟'][n.id - 1] + ' · ' + state, '#e4af9c', 96);
       });
+    }
+    for (const nest of game.satelliteNests) if (game.exploration.has(nest) && distance(nest, game.player) < 1080) {
+      circle(game, nest, threats.satelliteRadius(nest), nest.alert ? '#ef9475' : '#aa7787a3', nest.alert ? '#b75d6c22' : '#b75d6c10');
     }
     for (const nest of game.satelliteNests) add(nest, p => {
       const stage = nest.stage || 1;
@@ -570,7 +898,7 @@
       if (job.kind === 'clear') art.icon(c, 'clear', p.x - 8, p.y - 26, 1.6);
       else if (WORKSHOPS[job.kind]) art.lodge(c, p, job.kind);
       else if (job.kind === 'siege') art.siegeCart(c, p);
-      else if (job.kind === 'barracksUpgrade') art.icon(c, 'build', p.x + 24, p.y - 10, 1.4);
+      else if (root.LongNightRules.WORKSHOP_UPGRADES[job.kind]) art.icon(c, 'build', p.x + 24, p.y - 10, 1.4);
       else if (job.kind === 'gate') {
         for (const tile of job.tiles || [job.cell]) art.wall(c, game.screen(center(tile)),
           { rank: 1, gate: tile === job.cell, gatePost: tile !== job.cell, closed: game.nav.gatesClosed });
@@ -629,6 +957,7 @@
     if (game.siegeCart) add(game.siegeCart, p => {
       const cart = game.siegeCart;
       art.siegeCart(c, p, cart, game.clock);
+      caption(game, p, (cart.rank || 1) + ' 级攻城车', GOLD, 92);
       if (cart.hp < cart.maxHp) {
         art.rect(c, p.x - 18, p.y - 81, 36, 4, '#53323d');
         art.rect(c, p.x - 18, p.y - 81, 36 * clamp(cart.hp / cart.maxHp, 0, 1), 4, '#edbb83');
@@ -690,6 +1019,7 @@
         circle(game, enemy.smash, enemy.smash.size, '#efaf79', enemy.smash.left < 0.52 ? '#da745b66' : '#b95c4c39');
       }
       if (enemy.shock && game.exploration.has(enemy.shock)) circle(game, enemy.shock, 18 + 82 * (0.35 - enemy.shock.time), '#eabc8980');
+      const before = entries.length;
       add(enemy, p => {
         if (enemy.rooting > 0) art.sporeRoots(c, p, enemy.rooting / 7);
         art.actor(c, p, enemy, profile ? 'boss' : 'enemy', game.clock);
@@ -716,7 +1046,9 @@
           else if (enemy.finalBoss && game.raid?.hazard) state = ' · ' + game.raid.hazard.name;
           caption(game, p, threats.monsterName(enemy) + state, '#ffc5ae', profile.label);
         }
-      }, profile?.floorShadow || (enemy.kind === 'breaker' ? 42 : enemy.kind === 'scout' ? 33 : 23));
+      }, profile?.floorShadow || (enemy.flying ? 13 : enemy.kind === 'breaker' ? 42 : enemy.kind === 'scout' ? 33 : 23));
+      // fliers are up in the air: draw them over the walls and people in front of them
+      if (enemy.flying && entries.length > before) entries[entries.length - 1].y += 70;
       if (enemy.cover?.hp > 0) add(enemy.cover, p => art.coffin(c, p, true, enemy.cover.angle), 22);
     }
     for (const field of game.ashFields) {
@@ -753,6 +1085,8 @@
     for (const zone of game.raid?.impact?.zones || []) raidZone(game, zone, true);
     const barrage = game.raid?.barrage;
     if (barrage && game.exploration.has(barrage)) circle(game, barrage, barrage.size, '#efae69', '#efae6936');
+    const blast = !game.raid && game.siegeCart?.blast;
+    if (blast && game.exploration.has(blast)) circle(game, blast, blast.size, '#efae69', '#efae6936');
     const rally = game.raid?.rally;
     if (rally?.time > 0) circle(game, rally, 22, '#dddb9b', '#afa75d4a');
     for (const { zone, spell } of visibleSpells) {
@@ -803,10 +1137,32 @@
       art.rect(c, p.x - 16, p.y + 10, 32, 4, '#2e2926');
       art.rect(c, p.x - 15, p.y + 11, stamina, 2, game.player.mountResting ? '#d89675' : '#ebcb87');
     }
+    if (preview?.line) {
+      // a wall segment from the last corner: tiles to be planned in green, tiles that cannot be in red,
+      // and the corner it starts from outlined in gold
+      // gates the line will lay where it crosses a road are shown in gold
+      for (const [list, fill, edge] of [[preview.plans, '#83c87155', '#b8e7a0'], [preview.skipped, '#b94f4d55', '#ef9f87']]) {
+        for (const { i, tiles, along } of list) {
+          for (const tile of along ? tiles : [i]) {
+            const at = game.local(center(tile));
+            plane(c, at.x - SIZE / 2, at.y - SIZE / 2, SIZE, SIZE, 0, along ? '#e8c46a66' : fill, along ? '#f6dc8f' : edge);
+          }
+        }
+      }
+      if (preview.from >= 0) {
+        const corner = game.local(center(preview.from));
+        plane(c, corner.x - SIZE / 2 + 3, corner.y - SIZE / 2 + 3, SIZE - 6, SIZE - 6, 0, null, '#f3d27a');
+      }
+      return;
+    }
     if (!aiming || game.spellAiming) return;
     const edge = preview ? (preview.problem ? '#ef9f87' : '#b8e7a0') : '#e5c5b5';
     const fill = preview?.problem ? '#b94f4d55' : '#83c87155';
-    if (preview?.i >= 0 && preview.i < game.nav.length) {
+    if (game.buildMode === 'field' && preview?.tiles?.length) {
+      // a farm plot is marked as one dashed 2 x 2 frame
+      const at = game.local(center(preview.tiles[0]));
+      dashed(c, at.x - SIZE / 2, at.y - SIZE / 2, SIZE * 2, SIZE * 2, edge, fill);
+    } else if (preview?.i >= 0 && preview.i < game.nav.length) {
       for (const tile of preview.tiles || [preview.i]) {
         const at = game.local(center(tile));
         plane(c, at.x - SIZE / 2, at.y - SIZE / 2, SIZE, SIZE, 0, fill, edge);

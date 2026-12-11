@@ -3,14 +3,28 @@
 
   const { SIZE, cell, center, distance } = root.LastStandMap;
   const { closest } = root.LongNightGeometry;
-  const { REFUGEE_COST, MAX_CAMP_LEVEL, residentMaxHp } = root.LongNightRules;
+  const { REFUGEE_COST, residentMaxHp, attackRange } = root.LongNightRules;
+  // escorts (2026-12-11): warriors or archers, 0–2 of them as the player sets, from a level-3 camp on
+  const ESCORT = { level: 3, max: 2, roles: ['warrior', 'archer'] };
   const threats = root.LastStandThreats;
   const nextCheck = new WeakMap();
 
+  // automatic recruitment pays each refugee from the purse; coins left in the old recruitment fund
+  // are returned to the purse the first time the board is read
   function board(game, initialize = false) {
     const shop = game.workshops?.get('priest');
-    if (shop && initialize) shop.recruitment ??= { enabled: false, fund: 0, day: 0, count: 0, trip: null };
-    return shop?.recruitment;
+    if (shop && initialize) shop.recruitment ??= { enabled: false, fund: 0, day: 0, count: 0, trip: null, guards: 1 };
+    const order = shop?.recruitment;
+    if (order?.fund > 0) { game.coins += order.fund; order.fund = 0; }
+    if (order) {
+      order.guards ??= 1;
+      // older saves kept a single escort id
+      if (order.trip && !order.trip.escorts) {
+        order.trip.escorts = order.trip.escort != null ? [order.trip.escort] : [];
+        delete order.trip.escort;
+      }
+    }
+    return order;
   }
 
   function ready(site) { return site.remaining > 0 && !site.waitingFor && site.ready <= 0; }
@@ -19,7 +33,7 @@
 
   function member(game, person) {
     const group = trip(game);
-    return !!group && (group.priest === person.id || group.escort === person.id);
+    return !!group && (group.priest === person.id || group.escorts.includes(person.id));
   }
 
   function passenger(game, person) { return !!trip(game)?.passengers.includes(person.id); }
@@ -35,13 +49,21 @@
       !game.raid?.team.includes(person) && distance(person, game.camp) < 210;
   }
 
-  function escort(game) {
-    if (game.camp.level < MAX_CAMP_LEVEL) return null;
-    return closest(game.camp, game.residents, p => p.role === 'warrior' && available(game, p));
+  // the idle warriors and archers nearest the camp, as many as the order asks for
+  function escorts(game, order = board(game)) {
+    if (!order || game.camp.level < ESCORT.level) return [];
+    return game.residents.filter(p => ESCORT.roles.includes(p.role) && available(game, p))
+      .sort((a, b) => distance(a, game.camp) - distance(b, game.camp)).slice(0, order.guards);
+  }
+
+  function setGuards(game, delta) {
+    const order = board(game, true);
+    if (!order) return;
+    order.guards = Math.max(0, Math.min(ESCORT.max, order.guards + delta));
   }
 
   function limit(game, group = trip(game)) {
-    return (group ? group.escort : escort(game)) ? 4 : 2;
+    return (group ? group.escorts.length : escorts(game).length) ? 4 : 2;
   }
 
   function routeSteps(game, from, to) {
@@ -78,14 +100,15 @@
     if (game.gathering || game.dragon) { order.trip = null; return; }
     const group = order.trip;
     if (group) {
-      const priest = resident(game, group.priest), guard = resident(game, group.escort);
-      if (!priest || priest.specialty === 'darkMage' || group.escort && !guard || game.night || game.defending ||
-        !order.enabled || order.fund < REFUGEE_COST) group.target = null;
+      const priest = resident(game, group.priest), guards = group.escorts.map(id => resident(game, id));
+      // losing an escort sends the whole party home
+      if (!priest || priest.specialty === 'darkMage' || guards.some(g => !g) || game.night || game.defending ||
+        !order.enabled || game.coins < REFUGEE_COST) group.target = null;
       const home = p => !p || distance(p, game.camp) < 52;
-      if (group.target === null && home(priest) && home(guard) &&
+      if (group.target === null && home(priest) && guards.every(home) &&
         group.passengers.every(id => { const p = resident(game, id); return !p || p.arrived; })) order.trip = null;
     }
-    if (!order.enabled || order.fund < REFUGEE_COST || game.night || game.defending || game.clock < (nextCheck.get(order) || 0) ||
+    if (!order.enabled || game.coins < REFUGEE_COST || game.night || game.defending || game.clock < (nextCheck.get(order) || 0) ||
       (order.trip && order.trip.target === null)) return;
     nextCheck.set(order, game.clock + 0.8);
 
@@ -101,18 +124,18 @@
       if (!newcomer) return;
       order.count++;
       group.passengers.push(newcomer.id);
-      const next = group.escort && group.passengers.length < 2 && order.count < limit(game, group) && order.fund >= REFUGEE_COST &&
+      const next = group.escorts.length && group.passengers.length < 2 && order.count < limit(game, group) && game.coins >= REFUGEE_COST &&
         chooseSite(game, priest, site);
       group.target = next ? next.cell : null;
       return;
     }
 
-    const guard = escort(game);
-    if (order.count >= (guard ? 4 : 2)) return;
+    const guards = escorts(game, order);
+    if (order.count >= (guards.length ? 4 : 2)) return;
     const priest = closest(game.camp, game.residents, p => p.role === 'priest' && p.specialty !== 'darkMage' && available(game, p));
     if (!priest) return;
     const site = chooseSite(game, priest);
-    if (site) order.trip = { priest: priest.id, escort: guard?.id ?? null, target: site.cell, passengers: [] };
+    if (site) order.trip = { priest: priest.id, escorts: guards.map(p => p.id), target: site.cell, passengers: [] };
   }
 
   function step(game, person, dt) {
@@ -122,14 +145,15 @@
     const homeDistance = distance(person, game.camp);
     person.activity = returning ? '招募队返回' : person === priest ? '前往难民营' : '随队护送';
     if (person !== priest && person.cooldown <= 0) {
-      const enemy = game.combatTarget(person, 33);
+      // archers shoot from their usual range; warriors keep to the priest's side
+      const enemy = game.combatTarget(person, Math.max(33, attackRange(person)));
       if (enemy) { game.strike(person, enemy); return true; }
     }
     if (returning) {
       if (!game.night && travellers(game, group).some(p => distance(p, game.camp) > homeDistance + 70 && distance(p, person) > 70)) return true;
       if (homeDistance < 52) return !game.night;
       game.travelToWork(person, game.camp.cell, dt);
-    } else if (person === priest && (!group.escort || distance(resident(game, group.escort), priest) < 105) &&
+    } else if (person === priest && group.escorts.every(id => distance(resident(game, id) || priest, priest) < 105) &&
       travellers(game, group).every(p => distance(p, priest) < 86)) game.travelToWork(person, group.target, dt);
     else if (person !== priest && distance(person, priest) > 47) game.travel(person, priest, 129, dt);
     return true;
@@ -151,5 +175,5 @@
     return true;
   }
 
-  root.LongNightRecruitment = { board, ready, trip, member, passenger, limit, update, step, follow };
+  root.LongNightRecruitment = { ESCORT, board, ready, trip, member, passenger, limit, escorts, setGuards, update, step, follow };
 })(globalThis);

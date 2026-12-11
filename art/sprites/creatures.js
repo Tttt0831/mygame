@@ -115,16 +115,19 @@
     spot: '#e7e48a', sporeGlow: '#f8f5ac', stem: R('#9d9672', '#d6cfa2', '#f0ead0'),
     rag: R('#26252b', '#3e3c45', '#5c5965'), urn: R('#3e363d', '#645963', '#8d8290'),
     ghoul: R('#465150', '#788a80', '#a7b8a8'), grave: R('#241d1a', '#3d322b', '#5a4a3e'),
-    coffin: R('#5a3e2c', '#8a6243', '#b5875d'), iron: R('#40434b', '#6c717b', '#a0a6af')
+    coffin: R('#5a3e2c', '#8a6243', '#b5875d'), iron: R('#40434b', '#6c717b', '#a0a6af'),
+    // stage looks for the night watchers: thorn-grown (stage 1) and dusk guard (stage 2)
+    thornSkin: R('#2f3a2a', '#53664a', '#86a06e'), thorn: R('#3b2c1a', '#6e5a2c', '#b8ad62'), thornTip: '#e4dc9c',
+    duskCloak: R('#1e1430', '#3d2860', '#62479a'), duskIron: R('#2c2a3a', '#545270', '#8f8db0'), duskSigil: '#d9a3ff'
   };
 
   // ============================== monsters ==========================================
   // Each painter gets f = { phase, gait, state, k (progress 0..1), lift } in cells.
 
   function grunt(c, f) {
-    const { gait, state, k } = f;
+    const { gait, state, k, tier = 0 } = f;
     const bob = Math.abs(gait) > 0.6 ? -1 : 0;
-    const s = P.gruntSkin, cl = P.gruntCloak;
+    const s = tier === 1 ? P.thornSkin : P.gruntSkin, cl = tier === 2 ? P.duskCloak : P.gruntCloak;
     const lean = state === 'slash' ? 1 : state === 'hurt' ? -1 : 0;
     // legs (back, then front later)
     const footB = -1.5 * gait, footF = 1.8 * gait;
@@ -170,6 +173,25 @@
     limb(c, ...tip(4.6, -1.4), ...tip(7.4, -0.6), 0.9, 0.9, P.steel.l);
     inked.limb(c, sx, sy, hxA, hyA, 1.9, 1.6, s.m);
     ell(c, hxA, hyA, 1.2, 1.2, s.l);
+    if (tier === 1) {
+      // thorns sprouting from the back, shoulders and crown
+      for (const [x, y, len, tilt] of [[-3.6, -12.5, 3, -2.3], [-4.8, -9, 2.6, -2.7], [-1, -13.4, 2.6, -1.9], [hx - 1.2, hy - 3, 2.4, -1.6], [hx + 1.6, hy - 3.2, 2, -1.3]]) {
+        const bx = x + lean, by = y + bob, ex = bx + Math.cos(tilt) * len, ey = by + Math.sin(tilt) * len;
+        poly(c, [[bx - 0.8, by], [bx + 0.8, by], [ex, ey]], P.thorn.m);
+        fill(c, Math.floor(ex), Math.floor(ey), P.thornTip);
+      }
+      limb(c, -3 + lean, -8 + bob, 3 + lean, -10 + bob, 0.7, 0.7, P.thorn.d);
+    }
+    if (tier === 2) {
+      // dusk guard: an iron cap over the head and a tall tower shield on the front arm
+      poly(c, [[hx - 3.8, hy - 1.2], [hx - 2.6, hy - 4], [hx + 2.6, hy - 4.2], [hx + 4.2, hy - 1.4], [hx + 4.4, hy - 0.4], [hx - 3.8, hy - 0.2]], P.duskIron.m);
+      limb(c, hx - 2.4, hy - 3.6, hx + 2.4, hy - 3.8, 0.8, 0.8, P.duskIron.l);
+      const shx = 5.2 + lean, shy = -9.5 + bob;
+      poly(c, [[shx - 1.6, shy - 5.5], [shx + 1.6, shy - 6], [shx + 2.1, shy + 4.5], [shx, shy + 6.4], [shx - 1.9, shy + 4.8]], P.duskIron.d);
+      poly(c, [[shx - 1, shy - 4.6], [shx + 1.1, shy - 5], [shx + 1.4, shy + 4], [shx, shy + 5.3], [shx - 1.2, shy + 4.2]], P.duskIron.m);
+      limb(c, shx + 0.1, shy - 3.6, shx + 0.2, shy + 3.4, 0.6, 0.6, P.duskIron.l);
+      fill(c, Math.floor(shx), Math.floor(shy - 0.5), P.duskSigil); fill(c, Math.floor(shx), Math.floor(shy + 0.5), P.duskSigil);
+    }
   }
 
   function hound(c, f) {
@@ -489,8 +511,9 @@
     const idle = Math.floor(clock * 2.2) % 2;
     const live = entity.kind === 'priest' || entity.kind === 'ash';
     const carrying = entity.kind !== 'coffin' || !(entity.cover?.hp > 0);
-    const f = { phase, gait, walking, state, k, swing, carrying, clock: live ? Math.floor(clock * 6) / 6 : idle * 0.5 };
-    const key = entity.kind + '|' + state + '|' + (walking ? phase : 'i' + idle) + '|' + Math.round(k * 3) + '|' + swing + '|' + carrying +
+    const tier = entity.kind === 'grunt' ? Math.min(2, entity.threatTier || 0) : 0;
+    const f = { phase, gait, walking, state, k, swing, carrying, tier, clock: live ? Math.floor(clock * 6) / 6 : idle * 0.5 };
+    const key = entity.kind + tier + '|' + state + '|' + (walking ? phase : 'i' + idle) + '|' + Math.round(k * 3) + '|' + swing + '|' + carrying +
       (live ? '|' + Math.floor(clock * 6) % 24 : '');
     const entry = bitmap(key, spec.w, spec.h, spec.ax, spec.ay, ctx => spec.paint(ctx, f));
     c.save();

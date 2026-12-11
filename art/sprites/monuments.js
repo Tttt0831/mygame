@@ -283,7 +283,58 @@
   // ---- 飞龙: a jade-scaled dragon with bronze belly plates, horned head, dusk-red
   // bat wings and a spade tail. Painted on the 2px creature grid (local x grows
   // toward the head, y = 0 is the ground), cached per wing beat / fold step.
-  const DRAGON_CELL = 2;
+  // The dragon is designed on the fine creature grid, then merged 2x2 into chunky
+  // cells (majority colour, the eye always wins) and outlined again, so it is
+  // drawn with 4px pixels and the small scale details drop out.
+  const DRAGON_CELL = 4;
+  const DRAGON_POSE = { w: 124, h: 96, ax: 64, ay: 86 };
+  const dragonCache = new Map();
+  function dragonPose(k, key, f) {
+    if (dragonCache.has(key)) return dragonCache.get(key);
+    const { w, h, ax, ay } = DRAGON_POSE;
+    const fine = root.LastStandRealmArt.pixelCanvas?.(w, h), coarse = root.LastStandRealmArt.pixelCanvas?.(w / 2, h / 2);
+    let entry = null;
+    if (fine && coarse) {
+      const fc = fine.getContext('2d', { willReadFrequently: true });
+      // skip hairlines and specks (finger bones, scale crescents, teeth, claws):
+      // after the merge they would only leave stray dots
+      const chunky = {
+        ...k,
+        limb: (c, x1, y1, x2, y2, w1, w2, color) => { if (Math.max(w1, w2) >= 1.4) k.limb(c, x1, y1, x2, y2, w1, w2, color); },
+        poly: (c, pts, color) => {
+          const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+          if ((Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys)) >= 3) k.poly(c, pts, color);
+        }
+      };
+      fc.save(); fc.translate(ax, ay); paintDragon(fc, chunky, f); fc.restore();
+      const src = fc.getImageData(0, 0, w, h).data;
+      const cc = coarse.getContext('2d', { willReadFrequently: true });
+      const out = cc.createImageData(w / 2, h / 2);
+      const eye = parseInt(DR.eye.slice(1), 16);
+      for (let y = 0; y < h / 2; y++) for (let x = 0; x < w / 2; x++) {
+        const counts = new Map();
+        let best = -1, most = 0, opaque = 0;
+        for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+          const i = ((y * 2 + dy) * w + x * 2 + dx) * 4;
+          if (src[i + 3] < 128) continue;
+          opaque++;
+          const rgb = (src[i] << 16) | (src[i + 1] << 8) | src[i + 2];
+          const n = (counts.get(rgb) || 0) + 1;
+          counts.set(rgb, n);
+          if (n > most) { most = n; best = rgb; }
+        }
+        if (opaque < 2) continue;
+        if (counts.has(eye)) best = eye;
+        const o = (y * (w / 2) + x) * 4;
+        out.data[o] = best >> 16; out.data[o + 1] = (best >> 8) & 255; out.data[o + 2] = best & 255; out.data[o + 3] = 255;
+      }
+      cc.putImageData(root.LastStandRealmArt.polishImage(out, { outline: k.INK, light: 0, shade: 0, grain: 0 }), 0, 0);
+      entry = { canvas: coarse, ax: ax / 2, ay: ay / 2 };
+    }
+    if (dragonCache.size > 400) dragonCache.clear();
+    dragonCache.set(key, entry);
+    return entry;
+  }
   const blend = (open, closed, fold) => open + (closed - open) * fold;
   const DR = {
     scale: ['#132a2b', '#24504a', '#3f7d68', '#74b08c'],
@@ -469,7 +520,7 @@
     const blink = fold >= 1 && Math.floor(clock * 2) % 13 === 12;
     const breathe = fold >= 1 && Math.floor(clock * 0.9) % 2 === 0 ? -0.6 : 0;
     const key = 'dragon|' + frame + '|' + fold + '|' + sway + '|' + (blink ? 1 : 0) + '|' + breathe;
-    const pose = k.bitmap(key, 124, 96, 64, 86, ctx => paintDragon(ctx, k, { b: blend(b, 0, fold), fold, sway, blink, breathe }));
+    const pose = dragonPose(k, key, { b: blend(b, 0, fold), fold, sway, blink, breathe });
     // in flight the body rides up on each downstroke
     const lift = blend(34 + Math.sin(clock * 1.8) * 2 + (b < 0 ? 2 : 0), 0, fold);
     if (grounded) shadow(c, p, 112, 16);
@@ -481,10 +532,10 @@
     k.stamp(c, pose, 0, 0);
     // a wisp of smoke from the nostrils every few seconds while resting
     if (grounded && clock % 5 < 0.9) {
-      const t = clock % 5 * 9;
-      const x = Math.round(35 + t), y = Math.round(-40 - t * 0.6);
-      c.fillStyle = '#d9c9b28c'; c.fillRect(x, y, 2, 1);
-      c.fillStyle = '#d9c9b245'; c.fillRect(x + 2, y - 1, 1, 1);
+      const t = clock % 5 * 4.5;
+      const x = Math.round(17.5 + t), y = Math.round(-20 - t * 0.6);
+      c.fillStyle = '#d9c9b28c'; c.fillRect(x, y, 1, 1);
+      c.fillStyle = '#d9c9b245'; c.fillRect(x + 1, y - 1, 1, 1);
     }
     c.restore();
   }

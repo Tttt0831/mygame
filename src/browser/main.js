@@ -35,7 +35,7 @@
   window.addEventListener('keydown', event => {
     if (feedback?.open || event.target.closest?.('input, textarea, select') ||
         (['Enter', 'Space'].includes(event.code) && event.target.closest?.('a, button'))) return;
-    if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) event.preventDefault();
+    if (['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) event.preventDefault();
     if (!event.repeat) game.keyDown(event.code);
   });
   window.addEventListener('keyup', event => game.keyUp(event.code));

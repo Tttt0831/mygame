@@ -3,11 +3,23 @@
 
   const { SIZE, COLS, center, cell, distance, overlaps } = root.LastStandMap;
   const { closest } = root.LongNightGeometry;
-  const { ROLES, PROMOTION_HP, WORKSHOPS, BARRACKS_UPGRADE, PLANS, BANK_SITE, FOUNDATION_WORK, PARTS, TOOL_RANGE, MAX_CAMP_LEVEL, residentRecord,
-    CAMP_UPGRADE_COSTS, WALL_RELOCATION_COST, WALL_BUILD_RATE, FARM_SIZE, FARM_CYCLE, FARM_UPGRADES, TOWER_RANKS } = root.LongNightRules;
+  const { ROLES, PROMOTION_HP, WORKSHOPS, WORKSHOP_UPGRADES, SIEGE_RANKS, upgradeFor, residentMaxHp, PLANS, BANK_SITE, FOUNDATION_WORK, PARTS, TOOL_RANGE, MAX_CAMP_LEVEL, residentRecord,
+    CAMP_UPGRADE_COSTS, WALL_BUILD_RATE, FARM_SIZE, FARM_CYCLE, FARM_UPGRADES, TOWER_RANKS } = root.LongNightRules;
+  // There is no marked territory for the player any more. `territory` survives only as the camp's
+  // internal working radius (residents "at camp", cleanup, wildlife dens, AI ranges).
   const TERRITORY = [140, 260, 340, 460, 580];
-  const FARM_SPACING = 3 * SIZE;
   const workOrders = new WeakMap();
+  // Walls and stone upgrades can be laid out as a polyline (hold Shift and click each corner).
+  // Any explored tile can be planned from anywhere.
+  const LINE_KINDS = new Set(['wall', 'stone']);
+  const LINE_LIMIT = 48;
+  // Workshops, the monastery and the bank stand at fixed spots around the camp (columns, rows from
+  // the fire), clear of the two roads: a ring of four workshops, the monastery and bank behind.
+  const BUILDING_LAYOUT = { builder: [-3, -2], archer: [3, -2], farmer: [-3, 2], warrior: [3, 2], priest: [-2, 4], bank: [2, 4] };
+  const BUILDING_NAMES = { builder: '木匠棚', archer: '猎弓工坊', farmer: '农具棚', warrior: '兵营', priest: '修道院', bank: '商人银行' };
+  // automatic repairs draw on the purse but always leave this much in it
+  const MAINTENANCE_RESERVE = 10;
+  const STAFF_TARGET_MAX = 20;
 
   class Settlement extends root.LongNightSimulation {
     get territory() { return TERRITORY[this.camp.level]; }
@@ -16,7 +28,13 @@
       return Math.max(Math.abs(point.x - this.camp.x), Math.abs(point.y - this.camp.y)) <= this.territory + margin;
     }
 
-    openConstruction() { this.togglePanel('construction'); }
+    // one building panel (B) with three pages: construction, workshops and upgrades; Tab flips pages
+    openConstruction() { this.togglePanel(this.sidePanel || this.lastPanel || 'construction'); }
+
+    cyclePanel() {
+      const pages = ['construction', 'workshops', 'upgrades'];
+      this.setPanel(pages[(pages.indexOf(this.sidePanel) + 1) % pages.length]);
+    }
 
     togglePanel(panel) {
       this.setPanel(this.sidePanel === panel ? null : panel);
@@ -25,12 +43,13 @@
     setPanel(panel) {
       if (this.sidePanel === panel) return;
       this.sidePanel = panel;
+      if (panel) this.lastPanel = panel;
       this.buildMode = null;
+      this.wallChain = null;
       if (panel) this.nightPostAiming = false;
     }
 
     buildWall(point) {
-      if (this.buildMode?.startsWith('promote:')) return this.promote(this.buildMode.slice(8), point);
       this.plan(this.buildMode || 'wall', point);
     }
 
@@ -54,8 +73,13 @@
       return !wall || (tile !== middle && !wall.temporary && !wall.gate && wall.gateId === undefined);
     }
 
-    gateTiles(i, at) {
+    gateTiles(i, at, along = null) {
       const col = i % COLS;
+      // a gate laid by a wall line runs along that line
+      if (along) {
+        const tiles = along === 'h' ? (col > 0 && col < COLS - 1 ? [i - 1, i, i + 1] : []) : [i - COLS, i, i + COLS];
+        return tiles.length === 3 && tiles.every(tile => this.canJoinGate(tile, i)) ? tiles : undefined;
+      }
       const horizontal = col > 0 && col < COLS - 1 ? [i - 1, i, i + 1] : [];
       const vertical = [i - COLS, i, i + COLS];
       const preferred = Math.abs(at.x - this.player.x) > Math.abs(at.y - this.player.y) ? [vertical, horizontal] : [horizontal, vertical];
@@ -100,10 +124,11 @@
       return rule.price - (discounted ? 1 : 0);
     }
 
-    inspectPlacement(kind, point, origin = this.player) {
+    inspectPlacement(kind, point, origin = this.player, along = null) {
       let i = cell(point.x, point.y);
       const workshop = WORKSHOPS[kind];
-      let rule = kind === 'bank' ? BANK_SITE : kind === 'barracksUpgrade' ? BARRACKS_UPGRADE : workshop || PLANS[kind];
+      const workshopUpgrade = WORKSHOP_UPGRADES[kind];
+      let rule = kind === 'bank' ? BANK_SITE : workshopUpgrade || workshop || PLANS[kind];
       const invalid = problem => ({ i, problem });
       if (i < 0 || i >= this.nav.length) return invalid('地块超出地图边界');
       if (kind === 'clear' || kind === 'stone') i = this.walls.get(i)?.gateId ?? i;
@@ -111,22 +136,28 @@
         const selected = [...this.farms.values()].find(p => this.square(p.cell, FARM_SIZE).includes(i));
         if (selected) i = selected.cell;
       }
+      // workshops, the monastery and the bank go to their fixed spot whatever was clicked
+      if (workshop || kind === 'bank') {
+        const site = this.buildingSite(kind);
+        if (site === null) return invalid('营地旁没有空位');
+        i = site;
+      }
+      if (kind === 'field') return this.inspectField(point);
       const at = center(i);
       if (!this.exploration.has(at)) return invalid('该地块尚未探索');
-      if (distance(origin, at) > 168) return invalid('离地块太远');
       if (this.planAt(i)) return invalid('已有施工规划，按 C 取消');
+      const reserved = !workshop && kind !== 'bank' && this.reservedFor(i);
+      if (reserved) return invalid('这里预留给' + BUILDING_NAMES[reserved]);
       if (!rule || this.camp.level < rule.level) return invalid('营地等级不足');
       if (kind === 'bank') {
         if (this.bank) return invalid('商人银行已开业');
         if (!this.bankPending) return invalid('需要护送富商回营');
-        if (!this.inTerritory(at)) return invalid('银行须建在标记领地内');
       }
       if (workshop) {
         const locked = this.workshopLock(kind);
         if (locked) return invalid(locked);
         if (this.workshops.has(kind)) return invalid('工坊已建成');
         if ([...this.plans.values()].some(p => p.kind === kind)) return invalid('这种工坊已安排施工');
-        if (!this.inTerritory(at)) return invalid('工坊须建在标记领地内');
       }
       if (kind === 'siege' && (this.siegeCart || [...this.plans.values()].some(p => p.kind === 'siege'))) return invalid('已有一辆攻城车');
       const wall = this.walls.get(i), field = this.farms.get(i);
@@ -137,7 +168,7 @@
       } else if (kind === 'clear') {
         if (!wall && !this.map.ruins.has(i) && !this.map.brush.has(i)) return invalid('这里没有可清理的杂物');
       } else if (kind === 'gate') {
-        tiles = this.gateTiles(i, at);
+        tiles = this.gateTiles(i, at, along);
         if (!tiles) return invalid('为门扇留一格空地，两侧可连接普通城墙');
       } else if (kind === 'tower') {
         const tower = this.towers.get(i);
@@ -149,10 +180,11 @@
         if (!tower && !this.availableTowerArcher()) {
           return invalid('弓塔需要一名回营的高级弓箭手驻守');
         }
-      } else if (kind === 'barracksUpgrade') {
-        const barracks = this.workshops.get('warrior');
-        if (barracks?.cell !== i) return invalid('请在已有兵营上确认升级');
-        if (barracks.rank >= 2) return invalid('兵营已升阶');
+      } else if (workshopUpgrade) {
+        const shop = this.workshops.get(workshopUpgrade.role);
+        if (shop?.cell !== i) return invalid('需要先建好' + WORKSHOPS[workshopUpgrade.role].name);
+        if (shop.rank >= 2) return invalid(WORKSHOPS[workshopUpgrade.role].name + '已升级');
+        if ([...this.plans.values()].some(p => p.kind === kind)) return invalid('已安排升级施工');
       } else if (kind === 'farm') {
         if (!field || field.buildLeft > 0) return invalid('需要一座已建好的农舍');
         targetRank = field.rank + 1;
@@ -160,7 +192,7 @@
         if (!rule) return invalid('农舍已升至三级');
         if (this.camp.level < rule.level) return invalid('需要 ' + rule.level + ' 级营地');
         tiles = this.square(i, FARM_SIZE);
-      } else if (this.nav.blocked(i) || this.walls.has(i) || this.claimed.has(i) || this.farmTiles.has(i)) return invalid('地块已被占用');
+      } else if (!workshop && kind !== 'bank' && (this.nav.blocked(i) || this.walls.has(i) || this.claimed.has(i) || this.farmTiles.has(i))) return invalid('地块已被占用');
       const cost = this.planPrice(kind, rule);
       const crystalCost = rule.crystalCost || 0;
       if (this.coins < cost) return invalid('金币不足');
@@ -168,11 +200,13 @@
       return { i, cost, crystalCost, tiles, targetRank, seconds: workshop ? 6 : rule.seconds };
     }
 
-    plan(kind, point, origin = this.player) {
-      const { i, cost, crystalCost, problem, tiles, targetRank, seconds } = this.inspectPlacement(kind, point, origin);
+    plan(kind, point, origin = this.player, along = null) {
+      const { i, cost, crystalCost, problem, tiles, targetRank, seconds } = this.inspectPlacement(kind, point, origin, along);
       if (problem) return this.notice(problem);
-      if (kind === 'bank') return this.openBankAt(i);
+      if (kind === 'field') return this.layField(i);
       const workshop = WORKSHOPS[kind];
+      if (workshop || kind === 'bank') this.clearSite(i);
+      if (kind === 'bank') return this.openBankAt(i);
       const job = { ...center(i), cell: i, kind, cost, work: 0, seconds };
       if (tiles) job.tiles = tiles;
       if (targetRank) job.targetRank = targetRank;
@@ -182,10 +216,164 @@
       if (workshop?.level === 0) this.finishPlan(job);
       else {
         this.plans.set(i, job);
-        const name = kind === 'barracksUpgrade' ? BARRACKS_UPGRADE.name : (workshop || PLANS[kind]).name;
+        const name = (WORKSHOP_UPGRADES[kind] || workshop || PLANS[kind]).name;
         this.notice('已规划' + name + '，等待建筑师施工');
       }
-      if (workshop || kind === 'barracksUpgrade') this.buildMode = null;
+      if (workshop || WORKSHOP_UPGRADES[kind]) this.buildMode = null;
+    }
+
+    canDragPlan(kind) { return LINE_KINDS.has(kind); }
+
+    // ---- fixed building spots around the camp ----
+    layoutTile(kind) {
+      const [dx, dy] = BUILDING_LAYOUT[kind], col = this.camp.cell % COLS + dx, row = Math.floor(this.camp.cell / COLS) + dy;
+      return col >= 0 && col < COLS && row >= 0 && row < this.map.rows ? row * COLS + col : -1;
+    }
+
+    // a spot is usable if nothing but brush or ruins (cleared on building) stands there
+    siteFree(i) {
+      return i >= 0 && i < this.nav.length && !this.nav.terrain(i) && !this.walls.has(i) && !this.claimed.has(i) &&
+        !this.farmTiles.has(i) && !this.planAt(i) && !this.towers.has(i) && i !== this.camp.cell;
+    }
+
+    onRoad(i) {
+      const col = i % COLS, row = Math.floor(i / COLS);
+      return col === this.camp.cell % COLS || row === Math.floor(this.camp.cell / COLS);
+    }
+
+    // the fixed spot for a building, or the nearest free tile to it off the roads if it was taken
+    buildingSite(kind) {
+      if (kind === 'bank' && this.bank) return this.bank.site.cell;
+      if (kind !== 'bank' && this.workshops.has(kind)) return this.workshops.get(kind).cell;
+      const fixed = this.layoutTile(kind);
+      if (this.siteFree(fixed)) return fixed;
+      const col = fixed % COLS, row = Math.floor(fixed / COLS);
+      for (let d = 1; d <= 3; d++) for (let dy = -d; dy <= d; dy++) for (let dx = -d; dx <= d; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== d || col + dx < 0 || col + dx >= COLS) continue;
+        const i = (row + dy) * COLS + col + dx;
+        if (this.siteFree(i) && !this.onRoad(i) && !this.reservedFor(i)) return i;
+      }
+      return null;
+    }
+
+    // the building a still-empty fixed spot is kept for
+    reservedFor(i) {
+      for (const kind of Object.keys(BUILDING_LAYOUT)) {
+        if ((kind === 'bank' ? this.bank : this.workshops.has(kind)) || this.layoutTile(kind) !== i) continue;
+        return kind;
+      }
+      return null;
+    }
+
+    // empty fixed spots, for the panel preview
+    openSites() {
+      return Object.keys(BUILDING_LAYOUT).filter(kind => kind === 'bank' ? !this.bank : !this.workshops.has(kind))
+        .map(kind => ({ kind, name: BUILDING_NAMES[kind], cell: this.buildingSite(kind) })).filter(site => site.cell !== null);
+    }
+
+    clearSite(i) {
+      const ruined = this.map.ruins.delete(i);
+      this.map.brush.delete(i);
+      if (ruined) this.nav.invalidate();
+    }
+
+    // ---- farm plots: the player marks a 2 x 2 plot; a farmer comes and raises the farmhouse ----
+    fieldOrigin(point) { return cell(point.x - SIZE / 2, point.y - SIZE / 2); }
+
+    inspectField(point) {
+      const i = this.fieldOrigin(point), invalid = problem => ({ i, tiles: i >= 0 ? this.square(i, FARM_SIZE) : [], problem });
+      if (i < 0 || i % COLS >= COLS - 1 || i + COLS >= this.nav.length) return invalid('地块超出地图边界');
+      const rule = PLANS.field;
+      if (this.camp.level < rule.level) return invalid('营地等级不足');
+      const tiles = this.square(i, FARM_SIZE), camp = this.camp.cell % COLS, campRow = Math.floor(this.camp.cell / COLS);
+      for (const tile of tiles) {
+        if (!this.exploration.has(center(tile))) return invalid('该地块尚未探索');
+        if (Math.max(Math.abs(tile % COLS - camp), Math.abs(Math.floor(tile / COLS) - campRow)) < 2) return invalid('离篝火太近');
+        if (this.onRoad(tile)) return invalid('不能占用道路');
+        if (this.reservedFor(tile)) return invalid('这里预留给' + BUILDING_NAMES[this.reservedFor(tile)]);
+        if (this.nav.blocked(tile) || this.walls.has(tile) || this.claimed.has(tile) || this.farmTiles.has(tile) ||
+          this.planAt(tile) || this.towers.has(tile)) return invalid('地块已被占用');
+      }
+      if (this.coins < rule.price) return invalid('金币不足');
+      return { i, tiles, cost: rule.price, seconds: rule.seconds };
+    }
+
+    layField(i) {
+      this.coins -= PLANS.field.price;
+      const farm = { ...center(i), cell: i, owner: null, rank: 1, buildLeft: 6, work: 0 };
+      this.farms.set(i, farm);
+      for (const tile of this.square(i, FARM_SIZE)) { this.farmTiles.add(tile); this.map.brush.delete(tile); }
+      this.notice('已划出农舍地块 · 空闲农夫会来搭建');
+      return farm;
+    }
+
+    // tiles on a straight segment between two tiles, stepping one row or column at a time so a
+    // slanted wall is a closed staircase with no diagonal gaps
+    linePath(from, to) {
+      const c0 = from % COLS, r0 = Math.floor(from / COLS), c1 = to % COLS, r1 = Math.floor(to / COLS);
+      const nx = Math.abs(c1 - c0), ny = Math.abs(r1 - r0), sx = Math.sign(c1 - c0), sy = Math.sign(r1 - r0);
+      const tiles = [from];
+      for (let c = c0, r = r0, ix = 0, iy = 0; ix < nx || iy < ny;) {
+        if ((0.5 + ix) / nx < (0.5 + iy) / ny) { c += sx; ix++; } else { r += sy; iy++; }
+        tiles.push(r * COLS + c);
+      }
+      return tiles;
+    }
+
+    // what a wall segment would plan: tiles already done (walls for walls, non-walls for stone),
+    // already planned or natural barriers are passed over quietly; others that fail are listed
+    inspectLine(kind, fromPoint, toPoint) {
+      const from = cell(fromPoint.x, fromPoint.y), to = cell(toPoint.x, toPoint.y);
+      if (from < 0 || to < 0 || from >= this.nav.length || to >= this.nav.length) return { line: true, from: -1, plans: [], skipped: [], problem: '地块超出地图边界' };
+      const path = this.linePath(from, to), plans = [], skipped = [];
+      let coins = this.coins, cost = 0;
+      if (path.length > LINE_LIMIT) return { line: true, plans, skipped: path.map(i => ({ i })), problem: '一次最多规划 ' + LINE_LIMIT + ' 格' };
+      // where a straight run of wall crosses one of the two roads through the camp, lay a gate instead
+      const gates = new Map(), covered = new Set();
+      const campCol = this.camp.cell % COLS, campRow = Math.floor(this.camp.cell / COLS);
+      if (kind === 'wall') for (let k = 1; k < path.length - 1; k++) {
+        const i = path[k], step = i - path[k - 1];
+        if (path[k + 1] - i !== step || covered.has(path[k - 1])) continue;
+        const crossing = Math.abs(step) === 1 ? i % COLS === campCol : Math.floor(i / COLS) === campRow;
+        if (!crossing || this.walls.has(i) || this.planAt(i)) continue;
+        const along = Math.abs(step) === 1 ? 'h' : 'v', result = this.inspectPlacement('gate', center(i), this.player, along);
+        if (result.problem) continue;
+        gates.set(i, { ...result, along });
+        for (const tile of result.tiles) covered.add(tile);
+      }
+      for (const i of path) {
+        if (covered.has(i)) {
+          const gate = gates.get(i);
+          if (!gate) continue;
+          if (coins < gate.cost) { skipped.push({ i, problem: '金币不足' }); continue; }
+          coins -= gate.cost;
+          cost += gate.cost;
+          plans.push(gate);
+          continue;
+        }
+        const wall = this.walls.get(i);
+        if (kind === 'wall' && wall || kind === 'stone' && (!wall || wall.temporary) || this.planAt(i) ||
+          this.nav.cliffs.has(i) || this.map.nestCells.has(i)) continue;
+        const result = this.inspectPlacement(kind, center(i));
+        if (!result.problem && coins < result.cost) result.problem = '金币不足';
+        if (result.problem) { skipped.push({ i, problem: result.problem }); continue; }
+        coins -= result.cost;
+        cost += result.cost;
+        plans.push(result);
+      }
+      const problem = plans.length || !skipped.length ? null : skipped[0].problem;
+      return { line: true, kind, from, plans, skipped, cost, problem };
+    }
+
+    planLine(kind, fromPoint, toPoint) {
+      const line = this.inspectLine(kind, fromPoint, toPoint);
+      if (line.problem) return this.notice(line.problem);
+      if (!line.plans.length) { this.notice('这一段已经都是' + (kind === 'stone' ? '升满的墙' : '墙')); return 0; }
+      for (const { i, along } of line.plans) this.plan(along ? 'gate' : kind, center(i), this.player, along);
+      const done = line.plans.filter(({ i }) => this.planAt(i)).length, gates = line.plans.filter(p => p.along).length;
+      this.notice('已规划 ' + (done - gates) + ' 段' + PLANS[kind].name + (gates ? ' · ' + gates + ' 座营门' : '') + ' · ' + line.cost + ' 金' +
+        (line.skipped.length ? ' · 跳过 ' + line.skipped.length + ' 格' : ''));
+      return done;
     }
 
     collectPart(kind) {
@@ -202,7 +390,6 @@
     }
 
     cancelPlan(point) {
-      if (distance(this.player, point) > 170) return;
       const i = cell(point.x, point.y), job = this.planAt(this.walls.get(i)?.gateId ?? i);
       if (!job) return;
       this.refundPlan(job);
@@ -213,9 +400,10 @@
       const locked = this.workshopLock(kind);
       if (locked) return this.notice(locked);
       if ([...this.plans.values()].some(p => p.kind === kind)) return this.notice('这种工坊已安排施工');
-      this.sidePanel = 'workshops';
-      this.buildMode = kind;
-      this.messageTimer = 0;
+      if (this.workshops.has(kind)) return this.notice(BUILDING_NAMES[kind] + '已建成');
+      const site = this.buildingSite(kind);
+      if (site === null) return this.notice('营地旁没有空位');
+      this.plan(kind, center(site));
     }
 
     buyTool(kind) {
@@ -232,87 +420,63 @@
       return true;
     }
 
-    get maintenanceFund() { return this.workshops.get('builder')?.fund || 0; }
+    // a workshop with a staffing target buys its tools by itself whenever an idle resident is waiting
+    // to take one and the purse can pay
+    setStaffTarget(kind, delta) {
+      const ws = this.workshops.get(kind);
+      if (!ws || !ROLES[kind]?.cost) return this.notice('先建好对应工坊');
+      ws.target = Math.max(0, Math.min(STAFF_TARGET_MAX, (ws.target || 0) + delta));
+      this.notice(ROLES[kind].name + '目标 ' + ws.target + ' 人' + (ws.target ? ' · 有空闲居民时自动购置' + WORKSHOPS[kind].tool : ''));
+    }
+
+    staffCount(kind) { return this.residents.filter(p => p.hp > 0 && p.role === kind).length; }
+
+    autoStaff() {
+      if (this.gathering) return;
+      const idle = this.residents.filter(p => p.hp > 0 && p.arrived && p.role === 'resident' && !p.merchant).length;
+      let stock = 0;
+      for (const ws of this.workshops.values()) stock += ws.tools || 0;
+      for (const [kind, ws] of this.workshops) {
+        const cost = ROLES[kind]?.cost;
+        if (!cost || !ws.target || stock >= idle || this.staffCount(kind) + ws.tools >= ws.target) continue;
+        const rule = WORKSHOPS[kind], currency = rule.toolCurrency || 'coins';
+        if (this[currency] < cost) continue;
+        this[currency] -= cost;
+        ws.tools++;
+        stock++;
+        this.notice('按目标人数购置' + rule.tool + ' · 空闲居民会去领取');
+      }
+    }
+
+    // automatic repairs (on by default once the carpenter's shed stands) spend from the purse above a
+    // small reserve; coins deposited in the old maintenance fund are spent first
+    get autoRepair() { const shop = this.workshops.get('builder'); return !!shop && shop.autoRepair !== false; }
+
+    toggleAutoRepair() {
+      const shop = this.workshops.get('builder');
+      if (!shop) return this.notice('需要木匠棚');
+      shop.autoRepair = !this.autoRepair;
+      this.notice(shop.autoRepair ? '自动维修已开启 · 钱袋保留 ' + MAINTENANCE_RESERVE + ' 金' : '自动维修已关闭');
+    }
+
+    get maintenanceReserve() { return MAINTENANCE_RESERVE; }
+
+    get maintenanceFund() {
+      const shop = this.workshops.get('builder');
+      return (shop?.fund || 0) + (this.autoRepair ? Math.max(0, this.coins - MAINTENANCE_RESERVE) : 0);
+    }
+
+    spendMaintenance(job) {
+      const shop = this.workshops.get('builder'), fromFund = Math.min(shop.fund || 0, job.cost);
+      shop.fund = (shop.fund || 0) - fromFund;
+      job.fromCoins = job.cost - fromFund;
+      this.coins -= job.fromCoins;
+    }
 
     openMaintenance() {
       const shop = this.workshops.get('builder');
-      if (!shop || (!this.nearCamp && distance(this.player, shop) >= TOOL_RANGE)) return this.notice('靠近木匠棚或主营地后预存');
+      if (!shop || (!this.nearCamp && distance(this.player, shop) >= TOOL_RANGE)) return this.notice('靠近木匠棚或主营地后设置维修');
       this.openModal('maintenance');
-    }
-
-    openWallRelocation() {
-      const shop = this.workshops.get('builder');
-      if (!shop || (!this.nearCamp && distance(this.player, shop) >= TOOL_RANGE)) return this.notice('靠近木匠棚或主营地后迁墙');
-      this.wallRelocation = this.planWallRelocation();
-      this.openModal('wallRelocation');
-    }
-
-    planWallRelocation() {
-      const moves = [], reused = [], upgrades = new Map();
-      if (this.camp.level === 0) return { moves, reused, upgrades };
-      const edge = (this.territory - SIZE / 2) / SIZE, border = new Set();
-      for (let offset = -edge; offset <= edge; offset++) {
-        for (const side of [-edge, edge]) {
-          border.add(this.camp.cell + side * COLS + offset);
-          border.add(this.camp.cell + offset * COLS + side);
-        }
-      }
-      const ordinary = (tile, wall) => !wall.temporary && !wall.gate && wall.gateId === undefined && !this.planAt(tile);
-      const free = new Set([...border].filter(tile => !this.walls.has(tile) && !this.claimed.has(tile) &&
-        !this.farmTiles.has(tile) && !this.map.nestCells.has(tile) && !this.planAt(tile)));
-      const ranked = new Map([...border].filter(tile => this.walls.has(tile) && ordinary(tile, this.walls.get(tile)))
-        .map(tile => [tile, this.walls.get(tile).rank]));
-      const sources = [...this.walls].filter(([tile, wall]) => this.inTerritory(wall, -SIZE) && ordinary(tile, wall))
-        .sort((a, b) => b[1].rank - a[1].rank);
-      for (const [from, wall] of sources) {
-        const dx = wall.x - this.camp.x, dy = wall.y - this.camp.y;
-        const scale = edge * SIZE / Math.max(Math.abs(dx), Math.abs(dy), 1);
-        const target = { x: this.camp.x + dx * scale, y: this.camp.y + dy * scale };
-        const byDistance = (a, b) => distance(center(a), target) - distance(center(b), target);
-        if (free.size) {
-          const [to] = [...free].sort(byDistance);
-          free.delete(to);
-          ranked.set(to, wall.rank);
-          moves.push({ from, to });
-          continue;
-        }
-        const candidates = [...ranked.keys()].filter(tile => ranked.get(tile) < 3).sort(byDistance);
-        if (candidates.reduce((capacity, tile) => capacity + 3 - ranked.get(tile), 0) < wall.rank) continue;
-        let material = wall.rank;
-        for (const tile of candidates) {
-          const rank = ranked.get(tile), invested = Math.min(material, 3 - rank);
-          ranked.set(tile, rank + invested);
-          upgrades.set(tile, rank + invested);
-          material -= invested;
-          if (!material) break;
-        }
-        reused.push(from);
-      }
-      return { moves, reused, upgrades };
-    }
-
-    relocateWalls() {
-      if (this.modal !== 'wallRelocation') return;
-      const { moves, reused, upgrades } = this.planWallRelocation();
-      if (!moves.length && !reused.length) return;
-      if (this.coins < WALL_RELOCATION_COST) return this.notice('迁墙需要 ' + WALL_RELOCATION_COST + ' 金币');
-      for (const { from, to } of moves) {
-        this.walls.set(to, { ...this.walls.get(from), ...center(to) });
-        this.walls.delete(from);
-        this.map.ruins.delete(to);
-        this.map.brush.delete(to);
-      }
-      for (const tile of reused) this.walls.delete(tile);
-      for (const [tile, rank] of upgrades) {
-        const wall = this.walls.get(tile);
-        Object.assign(wall, { rank, hp: Math.min(rank * 6, wall.hp + (rank - wall.rank) * 6) });
-      }
-      this.coins -= WALL_RELOCATION_COST;
-      this.nav.invalidate();
-      this.moveOutOfWalls(moves.map(move => move.to));
-      this.wallRelocation = null;
-      this.modal = null;
-      this.notice('迁到边界 ' + moves.length + ' 段墙 · 回用 ' + reused.length + ' 段');
     }
 
     depositMaintenance(amount) {
@@ -320,55 +484,82 @@
       if (!shop || this.modal !== 'maintenance' || ![5, 10].includes(amount)) return;
       if (this.coins < amount) return this.notice('预存需要 ' + amount + ' 金币');
       this.coins -= amount;
-      shop.fund = this.maintenanceFund + amount;
+      shop.fund = (shop.fund || 0) + amount;
       this.notice('已预存 ' + amount + ' 金币用于维护');
     }
 
     refundPlan(job) {
       if (job.crystalCost) this.tokens += job.crystalCost;
       if (job.funded) {
-        const shop = this.workshops.get('builder');
-        if (shop) { shop.fund = this.maintenanceFund + job.cost; return; }
+        const shop = this.workshops.get('builder'), fromCoins = job.fromCoins || 0;
+        this.coins += fromCoins;
+        if (shop) { shop.fund = (shop.fund || 0) + job.cost - fromCoins; return; }
+        this.coins += job.cost - fromCoins;
+        return;
       }
       this.coins += job.cost;
     }
 
-    promotionUnlocked(role) {
-      const rule = ROLES[role].promotion;
-      return rule && this.camp.level >= rule.level &&
-        (!rule.workshop || this.workshops.get(rule.workshop)?.rank >= rule.workshopRank);
+    // ---- trade upgrades: a workshop upgrade promotes the whole trade, present and future ----
+    roleUpgraded(role) {
+      return !!upgradeFor(role) && this.workshops.get(role)?.rank >= 2;
     }
 
-    canPromote(person) {
-      return person.arrived && person.hp > 0 && !person.tier && this.inTerritory(person) && this.promotionUnlocked(person.role);
+    // builders, archers and warriors are no longer promoted one by one
+    canPromote() { return false; }
+
+    syncRoleTiers() {
+      let promoted = 0;
+      for (const person of this.residents) {
+        if (person.tier || person.specialty || !this.roleUpgraded(person.role)) continue;
+        const oldMax = residentMaxHp(person);
+        person.tier = 1;
+        if (person.hp > 0) person.hp = Math.min(residentMaxHp(person), person.hp + residentMaxHp(person) - oldMax);
+        if (person.role === 'priest') person.blessings = Math.min(5, (person.blessings ?? 4) + 1);
+        promoted++;
+      }
+      return promoted;
     }
 
-    inspectPromotion(role, target) {
-      const local = target ? distance(this.player, target) < 168 : this.nearCamp;
-      if (!local) return { problem: '请靠近目标居民' };
-      if (!this.promotionUnlocked(role)) return { problem: '需要对应等级的营地设施' };
-      const eligible = p => p.role === role && this.canPromote(p);
-      const person = target ? closest(target, this.residents, (p, d) => eligible(p) && d < 42) : this.residents.find(eligible);
-      if (!person) return { problem: '选择营地内可升级的' + ROLES[role].name };
-      const cost = ROLES[role].promotion.cost;
-      if (this.coins < cost) return { person, problem: '金币不足' };
-      return { person, cost };
+    inspectWorkshopUpgrade(kind) {
+      const rule = WORKSHOP_UPGRADES[kind];
+      if (!rule) return { problem: '没有这种升级' };
+      if (this.camp.level < rule.level) return { problem: rule.level + ' 级营地解锁' };
+      const shop = this.workshops.get(rule.role);
+      if (!shop) return { problem: '需要先建好' + WORKSHOPS[rule.role].name };
+      if (shop.rank >= 2) return { problem: WORKSHOPS[rule.role].name + '已升级' };
+      if (this.planAt(shop.cell)) return { problem: '建筑师施工中' };
+      if (this.coins < rule.price) return { problem: '需要 ' + rule.price + ' 金币' };
+      if (this.tokens < (rule.crystalCost || 0)) return { problem: '需要 ' + rule.crystalCost + ' 枚魔晶' };
+      return { shop, cost: rule.price, crystalCost: rule.crystalCost || 0 };
     }
 
-    promote(role, target = null) {
-      const { person, problem } = this.inspectPromotion(role, target);
+    // ---- siege cart upgrades: done on the spot while the cart is parked at the camp ----
+    inspectSiegeUpgrade() {
+      const cart = this.siegeCart;
+      if (!cart) return { problem: '先造一辆攻城车' };
+      const rank = (cart.rank || 1) + 1, rule = SIEGE_RANKS[rank];
+      if (!rule) return { problem: '攻城车已升至三级' };
+      if (this.camp.level < rule.level) return { problem: rule.level + ' 级营地解锁', rank, cost: rule.price };
+      if (this.raid) return { problem: '攻城车随远征在外，回营后再改装', rank, cost: rule.price };
+      if (this.coins < rule.price) return { problem: '需要 ' + rule.price + ' 金币', rank, cost: rule.price };
+      return { rank, cost: rule.price };
+    }
+
+    upgradeSiege() {
+      const { rank, cost, problem } = this.inspectSiegeUpgrade();
       if (problem) return this.notice(problem);
-      this.promoteResident(person);
+      const cart = this.siegeCart, hp = SIEGE_RANKS[rank].hp;
+      this.coins -= cost;
+      cart.hp = Math.min(hp, cart.hp + hp - cart.maxHp);
+      Object.assign(cart, { rank, maxHp: hp });
+      this.notice('攻城车已改装为 ' + rank + ' 级 · 伤害与范围提升');
     }
 
-    promoteResident(person) {
-      if (!this.canPromote(person)) return;
-      const { cost } = ROLES[person.role].promotion;
-      if (this.coins < cost) return this.notice('升阶需要 ' + cost + ' 金币');
-      this.coins -= cost;
-      person.tier = 1;
-      person.hp += PROMOTION_HP;
-      this.notice('已升级为高级' + ROLES[person.role].name);
+    planWorkshopUpgrade(kind) {
+      const { shop, problem } = this.inspectWorkshopUpgrade(kind);
+      if (problem) return this.notice(problem);
+      this.plan(kind, center(shop.cell), shop);
     }
 
     upgrade() {
@@ -379,8 +570,7 @@
       this.coins -= price;
       this.camp.level++;
       this.camp.hp = this.camp.maxHp += 14;
-      if (this.camp.level >= 2) this.buildCornerWalls();
-      this.notice('营地升至 ' + this.camp.level + ' 级 · 可在木匠棚迁墙至新边界');
+      this.notice('营地升至 ' + this.camp.level + ' 级');
     }
 
     repairCamp() {
@@ -390,38 +580,6 @@
       this.coins -= 7;
       this.camp.hp = this.camp.maxHp;
       this.notice('营地已修复');
-    }
-
-    buildCornerWalls() {
-      const edge = (this.territory - SIZE / 2) / SIZE;
-      const long = Math.floor(edge / 2), short = Math.floor((edge - 1) / 2);
-      const strip = new Set();
-      for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-        const corner = this.camp.cell + sy * edge * COLS + sx * edge;
-        strip.add(corner);
-        const horizontal = sx === sy ? long : short, vertical = sx === sy ? short : long;
-        for (let n = 1; n <= horizontal; n++) strip.add(corner - sx * n);
-        for (let n = 1; n <= vertical; n++) strip.add(corner - sy * n * COLS);
-      }
-
-      this.herds = this.herds.filter(herd => {
-        if (!strip.has(herd.cell)) return true;
-        this.claimed.delete(herd.cell);
-        return false;
-      });
-      const added = [];
-      for (const i of strip) {
-        if (this.walls.has(i) || this.claimed.has(i) || this.farmTiles.has(i)) continue;
-        const job = this.planAt(i);
-        if (job && !['clear', 'wall'].includes(job.kind) && !(job.kind === 'gate' && !job.tiles)) continue;
-        if (job) { this.refundPlan(job); this.plans.delete(i); }
-        this.map.ruins.delete(i);
-        this.createWall(i, job?.kind === 'gate');
-        added.push(i);
-      }
-      if (!added.length) return;
-      this.nav.invalidate();
-      this.moveOutOfWalls(added);
     }
 
     syncGates() {
@@ -505,15 +663,16 @@
         this.workshops.set(kind, { ...job, tools: 0 });
         if (kind === 'warrior') this.workshops.get(kind).rank = 1;
         this.claimed.add(i);
-      } else if (kind === 'barracksUpgrade') {
-        const barracks = this.workshops.get('warrior');
+      } else if (WORKSHOP_UPGRADES[kind]) {
+        const { role } = WORKSHOP_UPGRADES[kind], shop = this.workshops.get(role);
         this.plans.delete(i);
-        if (barracks?.cell !== i || barracks.rank >= 2) {
+        if (shop?.cell !== i || shop.rank >= 2) {
           this.refundPlan(job);
-          return this.notice('兵营状态已变更，退还升级费');
+          return this.notice(WORKSHOPS[role].name + '状态已变更，退还升级费');
         }
-        barracks.rank = 2;
-        return this.notice('兵营已升为高级兵营');
+        shop.rank = 2;
+        const promoted = this.syncRoleTiers();
+        return this.notice(WORKSHOPS[role].name + '已升级 · 全体' + ROLES[role].name + '升为高级' + (promoted ? '（' + promoted + ' 人）' : ''));
       }
       else if (kind === 'farm') {
         const farm = this.farms.get(i);
@@ -545,7 +704,7 @@
           this.towers.set(i, { ...center(i), rank: 1, cooldown: 0, hp, maxHp: hp, garrison: residentRecord(archer) });
           this.claimed.add(i);
         }
-      } else if (kind === 'siege') this.siegeCart = { ...center(i), cooldown: 0, hp: 34, maxHp: 34 };
+      } else if (kind === 'siege') this.siegeCart = { ...center(i), cooldown: 0, rank: 1, hp: SIEGE_RANKS[1].hp, maxHp: SIEGE_RANKS[1].hp };
       if (kind !== 'clear') this.map.brush.delete(i);
       this.plans.delete(i);
       if (!job.auto) this.notice((WORKSHOPS[kind] || PLANS[kind]).name + '已完工');
@@ -562,53 +721,15 @@
       return { x: x + SIZE / 2, y: y + SIZE / 2 };
     }
 
-    farmFits(i, limit) {
-      const middle = this.farmCenter(i);
-      for (const farm of this.farms.values()) {
-        const other = this.farmCenter(farm.cell);
-        if (Math.max(Math.abs(middle.x - other.x), Math.abs(middle.y - other.y)) < FARM_SPACING) return false;
-      }
-      return this.square(i, FARM_SIZE).every(tile => {
-        const at = center(tile);
-        const radius = Math.max(Math.abs(at.x - this.camp.x), Math.abs(at.y - this.camp.y));
-        return radius > TERRITORY[0] && radius <= limit &&
-          !this.nav.blocked(tile) && !this.walls.has(tile) && !this.claimed.has(tile) &&
-          !this.farmTiles.has(tile) && !this.planAt(tile);
-      });
-    }
-
-    establishFarm(person) {
-      const limit = this.territory - SIZE;
-      const edge = Math.floor(limit / SIZE);
-      const access = this.nav.field(this.camp.cell, false, true);
-      const village = closest(this.camp, this.farms.values());
-      let site = null, best = Infinity;
-      for (let y = -edge; y < edge; y++) for (let x = -edge; x < edge; x++) {
-        const tile = this.camp.cell + y * COLS + x;
-        if (access[tile] < 0 || !this.farmFits(tile, limit)) continue;
-        const middle = this.farmCenter(tile);
-        const score = distance(middle, this.camp) + (village ? distance(middle, this.farmCenter(village.cell)) * 0.35 : 0);
-        if (score >= best) continue;
-        site = tile;
-        best = score;
-      }
-      if (site === null) return null;
-      const farm = { ...center(site), cell: site, owner: person.id, rank: 1, buildLeft: 6, work: 0 };
-      this.farms.set(site, farm);
-      for (const tile of this.square(site, FARM_SIZE)) { this.farmTiles.add(tile); this.map.brush.delete(tile); }
-      return farm;
-    }
-
     fieldwork(person, dt) {
       let farm = [...this.farms.values()].find(p => p.owner === person.id);
       if (!farm) {
         if (person.farmSearchAt > this.clock) return;
         person.farmSearchAt = this.clock + 3;
-        farm = [...this.farms.values()].find(p => !this.residents.some(r => r.id === p.owner && r.hp > 0));
+        farm = closest(person, [...this.farms.values()].filter(p => !this.residents.some(r => r.id === p.owner && r.hp > 0)));
         if (farm) farm.owner = person.id;
-        else farm = this.establishFarm(person);
       }
-      if (!farm) return;
+      if (!farm) { person.activity = '等待农舍选址'; return; }
       if (distance(person, farm) > 18) return this.travel(person, farm, 112, dt);
       if (farm.buildLeft > 0) {
         this.animateWork(person, 'build');
@@ -620,8 +741,10 @@
       const { seconds, gold } = FARM_CYCLE[farm.rank];
       if (farm.work >= seconds) {
         farm.work = 0;
-        person.carrying = gold;
+        // the harvest piles up through the day and is handed in at the fire after dark
+        person.carrying = (person.carrying || 0) + gold;
       }
+      person.activity = person.carrying ? '耕作 · 携带 ' + person.carrying + ' 金，入夜交付' : '耕作';
     }
 
     trade(person, dt) {
@@ -634,8 +757,8 @@
     equipResident(person, ws) {
       ws.tools--;
       person.role = ws.kind;
-      person.hp = ROLES[person.role].hp;
-      person.tier = 0;
+      person.tier = this.roleUpgraded(person.role) ? 1 : 0;
+      person.hp = residentMaxHp(person);
       this.animate(person, 'equip', 0.65);
       this.notice('居民已领工具并成为' + ROLES[person.role].name);
     }
@@ -791,7 +914,8 @@
       const balance = this.maintenanceFund;
       if (!balance) return null;
       const access = this.nav.field(cell(person.x, person.y), false, true);
-      const upgrade = person.tier && this.camp.level >= PLANS.stone.level && balance >= PLANS.stone.price;
+      // automatic stone upgrades only spend deposited coins; repairs may also draw on the purse
+      const upgrade = person.tier && this.camp.level >= PLANS.stone.level && (this.workshops.get('builder').fund || 0) >= PLANS.stone.price;
       const available = (wall, i) => !wall.temporary && wall.gateId === undefined && !this.planAt(i) &&
         this.workApproach(person, { cell: i }, access);
       let repair = null, strengthen = null, repairDistance = Infinity, upgradeDistance = Infinity;
@@ -808,7 +932,7 @@
       const job = repair || strengthen;
       if (!job) return null;
       Object.assign(job, { auto: true, funded: true, worker: person.id, work: 0 });
-      this.workshops.get('builder').fund -= job.cost;
+      this.spendMaintenance(job);
       this.plans.set(job.cell, job);
       return job;
     }
