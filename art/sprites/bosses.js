@@ -530,7 +530,10 @@
     const step = entity.walking ? Math.sin((entity.stride || 0) * 0.42) : 0;
     c.save();
     c.translate(Math.round(p.x), Math.round(p.y));
-    if (Math.cos(entity.angle || 0) < 0) c.scale(-1, 1);
+    // flip only on a clear left or right heading, so a giant walking up or down does not flicker
+    const heading = Math.cos(entity.angle || 0);
+    if (entity.faceLeft === undefined || Math.abs(heading) > 0.3) entity.faceLeft = heading < 0;
+    if (entity.faceLeft) c.scale(-1, 1);
     profile.draw(c, entity, state, clock, step);
     c.restore();
     if (entity.maxHp > 0) {

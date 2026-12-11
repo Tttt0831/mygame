@@ -769,10 +769,19 @@
     }
 
     trade(person, dt) {
-      const ws = closest(person, this.workshops.values(), station => ROLES[station.kind]?.cost && station.tools > 0);
-      if (!ws) return super.workOrDefend(person, dt);
-      if (distance(person, ws) > 14) return this.travel(person, ws, 113, dt);
-      this.equipResident(person, ws);
+      const from = cell(person.x, person.y);
+      const ws = closest(person, this.workshops.values(), station => {
+        if (!ROLES[station.kind]?.cost || !(station.tools > 0)) return false;
+        if (!this.night) return true;
+        const tile = cell(station.x, station.y);
+        return this.inTerritory(station) && !this.nav.blocked(tile, true) && this.nav.field(tile, false, true)[from] >= 0;
+      });
+      if (!ws) return false;
+      if (distance(person, ws) > 14) {
+        person.activity = '前往工坊领取' + WORKSHOPS[ws.kind].tool;
+        this.travel(person, ws, 113, dt);
+      } else this.equipResident(person, ws);
+      return true;
     }
 
     equipResident(person, ws) {
@@ -983,14 +992,17 @@
       if (this.defenseVersion === this.nav.version) return;
       this.defenseVersion = this.nav.version;
       this.defenseArea.clear();
-      const queue = [this.camp.cell], seen = new Set(queue);
+      // walls close the camp off together with cliffs and sea; the ring only counts once no lair or spore nest is left inside it
+      const cliffs = this.map.cliffs, queue = [this.camp.cell], seen = new Set(queue);
       for (let head = 0; head < queue.length; head++) {
         const i = queue[head], x = i % COLS, y = Math.floor(i / COLS);
         if (x === 0 || y === 0 || x === COLS - 1 || y === this.map.rows - 1) return;
         for (const next of [i - 1, i + 1, i - COLS, i + COLS]) {
-          if (!seen.has(next) && !(this.walls.has(next) && this.nav.blocked(next))) { queue.push(next); seen.add(next); }
+          if (!seen.has(next) && !cliffs?.has(next) && !(this.walls.has(next) && this.nav.blocked(next))) { queue.push(next); seen.add(next); }
         }
       }
+      const sources = [...this.map.nests, ...(this.satelliteNests || [])];
+      if (sources.some(nest => seen.has(cell(nest.x, nest.y)) || nest.footprint?.some(i => seen.has(i)))) return;
       this.defenseArea = seen;
     }
   }

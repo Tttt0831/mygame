@@ -276,10 +276,8 @@
     }
 
     sendBloodGiant() {
-      if (this.day < threats.CYCLOPS.bloodDay || this.bloodGiantDay === this.day) return;
-      if (this.day === threats.CYCLOPS.bloodDay &&
-        (this.camp.level < MAX_CAMP_LEVEL || this.phaseLeft > HOURS.blood - threats.CYCLOPS.firstBloodDelay)) return;
-      const nest = closest(this.camp, this.raidFronts('blood'));
+      if (this.phase !== 'blood' || this.day < root.LongNightRules.BLOOD_CYCLE || this.bloodGiantDay === this.day) return;
+      const nest = closest(this.camp, this.raidFronts('blood')) || closest(this.camp, this.map.nests, n => !n.minor);
       if (!nest || !threats.spawnCyclops(this, nest, this.camp, true)) return;
       this.bloodGiantDay = this.day;
       this.notice('独眼巨人从外围现身，正在向营地推进');
@@ -1097,12 +1095,30 @@
 
     endExpedition() { expedition.withdraw(this); }
 
-    spawnBoss(nest, target = this.threatTarget(nest, threats.radius(nest) + 120)) {
-      if (this.enemies.some(e => e.boss && e.nest === nest && e.hp > 0) || nest.bossSpawnDay === this.day) return;
+    ordinaryRaidAt(nest) {
+      const raid = this.raid;
+      return raid?.target === nest && !raid.final && !raid.returning && raid.reinforcementsCalled && !this.night && !this.gathering &&
+        raid.team.some(person => person.hp > 0);
+    }
+
+    spawnBoss(nest, target) {
+      if (!this.ordinaryRaidAt(nest) || nest.firstGuardDefeated) return;
       const cfg = nest.minor ? threats.MINOR_LAIR.boss : threats.BOSSES[(nest.id - 1) % threats.BOSSES.length];
-      const plus = threats.makeEnemy(this, threats.entry(nest, target || this.camp), cfg.kind, nest, target, cfg);
-      if (plus) nest.bossSpawnDay = this.day;
-      return plus;
+      const leader = target || closest(nest, this.raid.team, person => person.hp > 0);
+      const boss = threats.makeEnemy(this, threats.entry(nest, leader), cfg.kind, nest, leader, cfg);
+      if (boss) nest.firstGuardDefeated = true;
+      return boss;
+    }
+
+    retireInactiveBosses() {
+      for (let i = this.enemies.length - 1; i >= 0; i--) {
+        const enemy = this.enemies[i], nest = enemy.nest;
+        if (!enemy.boss || !nest || enemy.hp <= 0) continue;
+        const active = enemy.finalBoss ? expedition.active(this, nest) && this.raid.stage === 'boss' : this.ordinaryRaidAt(nest);
+        if (active) continue;
+        if (!nest.coreOpen) nest.firstGuardDefeated = false;
+        this.enemies.splice(i, 1);
+      }
     }
 
     threatTarget(origin, range) {
@@ -1190,7 +1206,10 @@
     counterattackNest(nest, target) {
       if (!nest.alert) this.wakeNest(nest, target, 2);
       const guards = this.nestGuards(nest);
-      if (!guards.length) return;
+      if (!guards.length) {
+        if (!this.ordinaryRaidAt(nest)) this.notice('巢穴核心仍封闭 · 派远征队迎战首领');
+        return;
+      }
       nest.counterattack = true;
       for (const guard of guards) guard.pursuer = target;
       if (!guards.some(e => e.kind === 'priest')) threats.makeEnemy(this, threats.entry(nest, target), 'priest', nest, target);
@@ -1202,13 +1221,9 @@
       const stop = threats.radius(nest);
       let guards = this.nestGuards(nest);
       const entry = closest(nest, intruders, (p, d) => p.hp > 0 && d < stop);
-      if (nest.alert && !nest.firstGuardDefeated && !guards.some(enemy => !enemy.boss)) {
-        if (guards.length || nest.bossSpawnDay === this.day) nest.firstGuardDefeated = true;
-        else if (this.spawnBoss(nest, entry || undefined)) {
-          nest.firstGuardDefeated = true;
-          guards = this.nestGuards(nest);
-          this.notice('外围守卫已倒下，巢穴首领现身');
-        }
+      if (nest.alert && !guards.length && this.spawnBoss(nest, entry)) {
+        guards = this.nestGuards(nest);
+        this.notice('远征守卫已倒下，巢穴首领现身');
       }
       if (nest.alert && nest.firstGuardDefeated && !guards.length) {
         nest.alert = nest.counterattack = nest.reinforced = false;
@@ -1628,12 +1643,12 @@
 
     workOrDefend(person, dt) {
       if (recruitment.step(this, person, dt)) return;
+      if (person.role === 'resident' && !person.merchant && (!this.night || this.inTerritory(person)) && this.trade(person, dt)) return;
       if (this.night) return this.holdCamp(person, dt);
       const defending = this.defending && (person.role === 'archer' || person.role === 'warrior');
       if (defending) person.activity = '白昼回防';
       if (defending && !this.inTerritory(person)) return this.travel(person, this.camp, 137, dt);
-      if (person.merchant) return super.workOrDefend(person, dt);
-      if (person.role === 'resident') return this.trade(person, dt);
+      if (person.merchant || person.role === 'resident') return super.workOrDefend(person, dt);
       if (person.role === 'builder') return this.build(person, dt);
       if (person.role === 'archer' && (person.huntReturning || person.hp < residentMaxHp(person))) {
         this.releaseHunt(person);
@@ -1699,6 +1714,18 @@
           this.defenseArea.has(cell(enemy.x, enemy.y)));
     }
 
+    // a point is beyond the walls when it lies outside a closed ring, or when a wall stands between it and the campfire
+    beyondWalls(point) {
+      const at = cell(point.x, point.y);
+      if (this.defenseArea.size) return !this.defenseArea.has(at);
+      const count = Math.ceil(distance(this.camp, point) / 14);
+      for (let i = 1; i < count; i++) {
+        const tile = cell(this.camp.x + (point.x - this.camp.x) * i / count, this.camp.y + (point.y - this.camp.y) * i / count);
+        if (tile !== at && this.walls.has(tile)) return true;
+      }
+      return false;
+    }
+
     interceptNightAttack(person, dt) {
       const range = attackRange(person);
       const enemy = this.combatTarget(person, range, target => this.isCampThreat(target));
@@ -1706,9 +1733,11 @@
         if (person.cooldown <= 0) this.strike(person, enemy);
         return true;
       }
+      // at night fighters hold the line instead of sallying out after monsters beyond the walls
+      const inside = !this.beyondWalls(person);
       let access;
       const threat = closest(person, this.enemies, target => {
-        if (!this.isCampThreat(target)) return false;
+        if (!this.isCampThreat(target) || inside && this.beyondWalls(target)) return false;
         access ??= this.nav.field(cell(person.x, person.y), false, true);
         return access[cell(target.x, target.y)] >= 0;
       });
@@ -1775,8 +1804,9 @@
           return;
         }
         if (warrior && distance(person, post) <= 88) {
+          const inside = !this.beyondWalls(post);
           const threat = closest(person, this.enemies, e => e.hp > 0 && !e.retreated &&
-            distance(e, post) <= leash && access[cell(e.x, e.y)] >= 0);
+            distance(e, post) <= leash && access[cell(e.x, e.y)] >= 0 && !(inside && this.beyondWalls(e)));
           if (threat) return this.travel(person, threat, speed, dt);
         }
       }
@@ -1951,6 +1981,7 @@
       if (this.state !== 'playing' || this.modal) return;
       this.startedAt += dt;
       if (!this.tutorial) this.updateCycle(dt);
+      this.retireInactiveBosses();
       this.ashFields = this.ashFields.filter(field => (field.time -= dt) > 0);
       this.syncGates();
       this.updatePlayer(dt);

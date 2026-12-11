@@ -32,7 +32,7 @@
   const NEST_HEAL_DELAY = 12;
   const BREAKER = { reach: 31, strikeRadius: 22, strikeWindup: 0.68, recovery: 1.55, wallWindup: 1.45 };
   const SCOUT = { leap: 60, windup: 0.38, dodgeRecovery: 4.2 };
-  const CYCLOPS = { raidDay: 6, bloodDay: 10, firstBloodDelay: 26, bloodHp: 48, bloodDamage: 4, healBlock: 6, windup: 1.65, radius: 42, recovery: 2.8 };
+  const CYCLOPS = { raidDay: 6, bloodHp: 2000, bloodHpStep: 200, bloodDamage: 4, healBlock: 6, windup: 1.65, radius: 42, recovery: 2.8 };
   const REFUGEE_THREAT_DAY = 7;
   const WANDERER = { dawnDelay: 25, sight: 150, leash: 215 };
   const wandererRetry = new WeakMap();
@@ -125,6 +125,8 @@
     return { passed, hp: 1 + BLOOD_GROWTH.hp * passed, damage: 1 + BLOOD_GROWTH.damage * passed };
   }
 
+  function bloodCyclopsHealth(day) { return CYCLOPS.bloodHp + CYCLOPS.bloodHpStep * bloodMoonsPassed(day); }
+
   function makeEnemy(game, point, kind, nest = null, target = null, boss = null) {
     const enemy = game.spawnEnemy(point, { nest, pursuer: target, reinforcement: !!boss });
     if (!enemy) return null;
@@ -144,7 +146,7 @@
     const enemy = makeEnemy(game, entry(nest, target), 'cyclops', blood ? null : nest, blood ? null : target);
     if (!enemy) return null;
     const grown = bloodGrowth(game);
-    const health = Math.round((blood ? CYCLOPS.bloodHp : MONSTERS.cyclops.health) * (1 + enemy.threatTier * 0.28) * grown.hp);
+    const health = blood ? bloodCyclopsHealth(game.day) : Math.round(MONSTERS.cyclops.health * (1 + enemy.threatTier * 0.28) * grown.hp);
     return Object.assign(enemy, {
       hp: health, maxHp: health, strength: Math.round(((blood ? CYCLOPS.bloodDamage : MONSTERS.cyclops.damage) + enemy.threatTier) * grown.damage),
       speed: MONSTERS.cyclops.speed, heavy: true, hitRadius: 25, bloodAssault: blood, crystalDrop: blood ? 6 : 4
@@ -584,6 +586,6 @@
   }
 
   root.LastStandThreats = { MONSTERS, BOSSES, BREAKER, SCOUT, CYCLOPS, spawnCyclops, windUpCyclops, tryCyclopsStrike, tryBreakerStrike, dodgeMelee, tryAshThrow, shieldedArrow,
-    NEST_HEALTH, MINOR_LAIR, SATELLITE_HEALTH, GRUNT_KIT, NEST_HEAL_DELAY, bloodGrowth, damageNest, healNest, edgeNests, cornerSatellites, tier, pressure, radius, satelliteRadius, monsterName, entry, makeEnemy,
+    NEST_HEALTH, MINOR_LAIR, SATELLITE_HEALTH, GRUNT_KIT, NEST_HEAL_DELAY, bloodGrowth, bloodCyclopsHealth, damageNest, healNest, edgeNests, cornerSatellites, tier, pressure, radius, satelliteRadius, monsterName, entry, makeEnemy,
     spawnWanderer, refugeePeril, spread, updateCarriers, updateSatellites, settleSatelliteHit, hitSatellite, SATELLITE_STAGES, updateAbility };
 })(globalThis);

@@ -199,24 +199,67 @@
     const fu = P.fur, bone = P.bone;
     const leap = state === 'dash', low = state === 'charge' || state === 'dodge', bite = state === 'slash';
     const run = walking && !leap;
-    const lift = leap ? -3 : low ? 1.6 : run ? [0, -1, 0, -0.5][phase] : 0;
     const tilt = leap ? -0.14 : low ? 0.06 : 0;
-    const body = (x, y) => { const [u, v] = turn(x, y + 10, tilt); return [u, v - 10 + lift]; };
-    // gallop: [front, hind] swing angles (+ is forward)
-    const G = run ? [[0.75, -0.55], [0.15, 0.15], [-0.55, 0.7], [-0.05, 0.25]][phase] : leap ? [1.05, -1.05] : low ? [0.45, -0.5] : [0.05, -0.05];
-    const legAt = (hx, hy, ang, far, hind) => {
-      const [x0, y0] = body(hx, hy);
-      const len = 8.4;
-      const fx = x0 + Math.sin(ang) * len * 0.9, fy = Math.min(-0.7, y0 + Math.cos(ang) * len);
-      const knee = joint(x0, y0, fx, fy, len + 0.5, hind ? -1 : 0.6);
-      const col = far ? fu.d : fu.m;
-      const draw = far ? limb : inked.limb;
-      draw(c, x0, y0, knee[0], knee[1], hind ? 2.4 : 2, 1.3, col);
-      draw(c, knee[0], knee[1], fx, fy, 1.2, 1, col);
-      ell(c, fx + 0.6, fy + 0.1, 1.2, 0.6, far ? fu.d : '#2a2c40');
+    // Legs are three bones, like a wolf's (2026-12-11 redraw; the old two-bone legs folded the wrong way
+    // and met in a V under the belly). Angles are from straight down, + swings the foot forward.
+    // Hind: thigh forward to the stifle, shin back to the hock, then a long foot.
+    // Front: upper arm to the elbow, forearm, then the pastern; a lifted front paw folds back.
+    const chain = (x, y, bones) => bones.reduce((pts, [len, a]) => {
+      const [px, py] = pts[pts.length - 1];
+      return [...pts, [px + Math.sin(a) * len, py + Math.cos(a) * len]];
+    }, [[x, y]]);
+    const hindBones = (a, flex) => [[3.5, a + 0.3 + flex * 0.35], [3.6, a - 0.3 - flex * 0.55], [2.4, a + 0.05 + flex * 0.25]];
+    const frontBones = (a, flex) => [[4.2, a - 0.06 + flex * 0.45], [3.4, a + 0.02 - flex * 0.85], [1.2, a + 0.15 - flex * 0.6]];
+    // a trot: the near-front and far-hind legs move together, then the other pair.
+    // Each pose is [angle, flex]; a flexed leg is off the ground, swinging forward.
+    const TROT = [[[0.4, 0], [-0.38, 0]], [[0, 0], [0.08, 0.75]], [[-0.4, 0], [0.4, 0]], [[0.08, 0.75], [0, 0]]];
+    // [front angle, front flex, hind angle, hind flex] for one side
+    const side = pair => {
+      if (leap) return [1.05, 0.15, -1.0, 0.1];
+      if (low) return [0.28, 0.3, -0.05, 0.55];
+      if (bite) return [0.32, 0, -0.2, 0.1];
+      if (!run) return [0.04, 0, -0.04, 0];
+      const [fa, ff] = TROT[phase][pair], [ha, hf] = TROT[phase][1 - pair];
+      return [fa, ff, ha, hf];
     };
-    legAt(-5, -9.6, G[1] + 0.3, true, true);
-    legAt(3.6, -9.4, G[0] - 0.3, true, false);
+    const near = side(0), far = side(1);
+    const hips = { farHind: [-5, -9.6], farFront: [3.6, -9.4], nearHind: [-4.4, -9.2], nearFront: [4.4, -9] };
+    const legs = {
+      farHind: chain(...hips.farHind, hindBones(far[2], far[3])),
+      farFront: chain(...hips.farFront, frontBones(far[0], far[1])),
+      nearHind: chain(...hips.nearHind, hindBones(near[2], near[3])),
+      nearFront: chain(...hips.nearFront, frontBones(near[0], near[1]))
+    };
+    // the body rides on whichever feet are down: lowest planted paw touches the ground (y = -0.7)
+    const planted = leap ? [] : [[far[1], legs.farFront], [far[3], legs.farHind], [near[1], legs.nearFront], [near[3], legs.nearHind]]
+      .filter(([flex]) => flex < 0.5).map(([, pts]) => pts[pts.length - 1][1]);
+    const lift = leap ? -3 : -0.7 - Math.max(...planted);
+    const body = (x, y) => { const [u, v] = turn(x, y + 10, tilt); return [u, v - 10 + lift]; };
+    const drawLeg = (key, farSide) => {
+      const pts = legs[key].map(([x, y]) => body(x, y));
+      const col = farSide ? fu.d : fu.m;
+      const hind = key.endsWith('Hind');
+      const at = (i, t) => [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t];
+      // a wolf's leg: heavy muscle high up (thigh and gaskin behind, shoulder and forearm in front),
+      // then long lean cannon bones down to a broad paw. Widths run on from bone to bone, and the whole
+      // leg is inked before it is filled, so no rim line cuts across a joint.
+      const widths = hind ? [[4, 2.4], [2.3, 1.2], [1.2, 1.1]] : [[3.2, 2.1], [2, 1.2], [1.2, 1.1]];
+      const muscles = hind ? [[0, 0.38, 2.4, 2], [1, 0.2, 1.3, 1.1]] : [[0, 0.28, 1.9, 1.6]];  // [bone, along, rx, ry]
+      const pass = (grow, color) => {
+        for (let i = 0; i < 3; i++) limb(c, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], widths[i][0] + grow, widths[i][1] + grow, color);
+        for (const [i, t, rx, ry] of muscles) ell(c, ...at(i, t), rx + grow / 2, ry + grow / 2, color);
+      };
+      if (!farSide) pass(2, INK);
+      pass(0, col);
+      // light along the front of the big muscle, shadow down the back of the lean lower leg
+      const [ux, uy] = at(0, 0.12), [vx, vy] = at(0, hind ? 0.62 : 0.55);
+      limb(c, ux + 0.9, uy, vx + 0.8, vy, 1, 0.8, farSide ? fu.m : fu.l);
+      if (!farSide) { const [sx, sy] = at(1, 0.35), [tx, ty] = pts[2]; limb(c, sx - 0.5, sy, tx - 0.4, ty, 0.8, 0.6, fu.d); }
+      const [fx, fy] = pts[3];
+      ell(c, fx + 0.7, fy + 0.1, 1.6, 0.7, farSide ? fu.d : '#2a2c40');
+    };
+    drawLeg('farHind', true);
+    drawLeg('farFront', true);
     // bushy tail curling up and back
     const wag = run ? [0, 1, 0, -1][phase] : Math.round(Math.sin(f.clock * 4));
     poly(c, [body(-7.6, -12.4), body(-11, -15.4 - wag), body(-13.8, -16 - wag), body(-14.2, -14.2 - wag), body(-11.6, -12.6), body(-8, -10)], fu.m);
@@ -248,8 +291,8 @@
     poly(c, [[hx + 0.8, hy + 1.2], [hx + 4.4, hy + 1.2 + jaw], [hx + 1.4, hy + 2.4 + jaw * 0.6]], fu.d);
     if (jaw) { limb(c, hx + 1.2, hy + 1.4, hx + 4.4, hy + 1.2 + jaw * 0.6, 1, 1, '#7a2432'); fill(c, Math.floor(hx + 3.6), Math.floor(hy + 1), P.teeth); fill(c, Math.floor(hx + 2.4), Math.floor(hy + 1.6 + jaw * 0.4), P.teeth); }
     fill(c, Math.floor(hx + 0.6), Math.floor(hy - 0.8), '#ffcf5a'); fill(c, Math.floor(hx + 1.4), Math.floor(hy - 0.8), '#ff8a3c');
-    legAt(-4.4, -9.2, G[1], false, true);
-    legAt(4.4, -9, G[0], false, false);
+    drawLeg('nearHind', false);
+    drawLeg('nearFront', false);
   }
 
   function breaker(c, f) {
@@ -497,7 +540,7 @@
     const spec = MONSTERS[entity.kind];
     if (!spec) return false;
     const walking = state === 'walk' || (!!entity.walking && state !== 'hurt');
-    const phase = Math.floor((entity.stride || 0) * 0.55 / 2) % 4;
+    const phase = Math.floor((entity.stride || 0) * 0.42) % 4;
     const gait = walking ? [0, 1, 0, -1][phase] : 0;
     const k = Math.min(3, Math.floor(progress * 4)) / 3 + 0.01;
     let swing = 0;
@@ -517,8 +560,15 @@
       (live ? '|' + Math.floor(clock * 6) % 24 : '');
     const entry = bitmap(key, spec.w, spec.h, spec.ax, spec.ay, ctx => spec.paint(ctx, f));
     c.save();
-    c.translate(Math.round(p.x), Math.round(p.y));
-    if (Math.cos(entity.angle || 0) < 0) c.scale(-1, 1);
+    // flip only on a clear left or right heading, so a monster walking up or down does not flicker
+    const heading = Math.cos(entity.angle || 0);
+    if (entity.faceLeft === undefined || Math.abs(heading) > 0.3) entity.faceLeft = heading < 0;
+    // a strike lunges a step toward the target and ducks; a hit knocks the body back
+    const lunge = state === 'slash' ? Math.round(Math.sin(Math.min(1, progress * 1.6) * Math.PI) * 4) :
+      state === 'charge' ? -1 : state === 'hurt' ? -Math.round((1 - progress) * 2) : 0;
+    const dip = state === 'slash' && progress < 0.6 ? 1 : 0;
+    c.translate(Math.round(p.x) + (entity.faceLeft ? -lunge : lunge), Math.round(p.y) + dip);
+    if (entity.faceLeft) c.scale(-1, 1);
     c.scale(CELL, CELL);
     stamp(c, entry);
     if (state === 'hurt') {

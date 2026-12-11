@@ -235,6 +235,13 @@
       game.raid = s.raid && { ...s.raid, target: nestById(s.raid.target), team: s.raid.team.map(byId).filter(Boolean),
         reinforcementsCalled: s.raid.reinforcementsCalled ?? s.raid.bossCalled ?? false };
       root.LongNightExpedition.restore(game);
+      game.retireInactiveBosses();
+      const giantHealth = root.LastStandThreats.bloodCyclopsHealth(game.bloodGiantDay || game.day);
+      for (const enemy of game.enemies) {
+        if (!enemy.bloodAssault || enemy.hp <= 0 || !(enemy.maxHp > 0) || enemy.maxHp === giantHealth) continue;
+        enemy.hp = Math.max(1, Math.round(giantHealth * enemy.hp / enemy.maxHp));
+        enemy.maxHp = giantHealth;
+      }
       game.nightPost = game.canIssueNightOrders ? s.nightPost || null : null;
       game.wallAlerts = new Map(game.night ? s.wallAlerts || [] : []);
       game.syncGates();

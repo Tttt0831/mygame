@@ -67,7 +67,7 @@
     const speed = person.specialty === 'assassin' ? 167 : 137;
     const ready = distance(person, station) <= 23;
     const inside = closest(line.inside, game.enemies, (e, d) => e.hp > 0 && !e.retreated && d < 100 &&
-      sideOf(line, e) < -8 && game.clearShot(line.inside, e, true));
+      sideOf(line, e) < -8 && game.clearShot(line.inside, e, true) && !game.beyondWalls(e));
     if (!archer && inside && distance(person, station) <= 64 && distance(person, inside) <= 96) {
       person.activity = '拦截突破的怪物';
       if (distance(person, inside) > attackRange(person) || !game.clearShot(person, inside)) game.travel(person, inside, speed, dt);

@@ -164,7 +164,10 @@
       }
       const from = cell(actor.x, actor.y), goal = cell(target.x, target.y);
       const route = actor.route;
-      if (!route || route.goal !== goal || route.siege !== siege || route.version !== this.nav.version || distance(actor, route.point) < 1) {
+      // monsters move on as soon as they step into the waypoint's tile: with crowds pushing each other
+      // apart, two of them can never both stand on its exact centre
+      const reached = distance(actor, route?.point || actor) < 1 || (!friendly && route && from === route.next && from !== goal);
+      if (!route || route.goal !== goal || route.siege !== siege || route.version !== this.nav.version || reached) {
         const next = from === goal ? from : this.nav.next(from, goal, siege, friendly);
         actor.route = next < 0 ? null : { goal, siege, version: this.nav.version, next, point: next === goal ? target : center(next) };
       }
@@ -479,12 +482,58 @@
         if (wall && enemy.cooldown <= 0) this.attackWall(enemy, wall, dt);
         else if (!wall) enemy.wallCharge = 0;
       }
+      this.separateEnemies();
       this.enemies = this.enemies.filter(enemy => {
         if (enemy.retreated) return false;
         if (enemy.hp > 0) return true;
         this.loot.push({ x: enemy.x, y: enemy.y, kind: 'tokens', amount: enemy.crystalDrop || (enemy.heavy ? 2 : 1) });
         return false;
       });
+    }
+
+    // Monsters keep their own room (2026-12-11): any two that overlap are pushed apart along the line
+    // between them, the lighter one giving way more. Walls and cliffs still stop the push. Fliers only
+    // jostle other fliers. A grid keeps it cheap with a blood-moon crowd.
+    separateEnemies() {
+      const CELL_SIZE = 48, grid = new Map(), live = [], order = new Map();
+      // body radii follow the drawn sprites, so neighbours stand shoulder to shoulder rather than inside each other
+      const BODY = { grunt: 13, scout: 15, breaker: 22, priest: 12, seeder: 12, whelp: 9, ash: 12, coffin: 15, wanderer: 17, bat: 12, cyclops: 25 };
+      const radius = e => e.boss || e.finalBoss ? 27 : BODY[e.kind] || 12;
+      const mass = e => (e.boss || e.finalBoss ? 8 : e.kind === 'cyclops' ? 6 : e.heavy ? 3 : 1) *
+        (e.smash || e.pounce || e.clubStrike || e.ashBomb || e.cover?.hp > 0 || e.seed || e.rooting > 0 ? 4 : 1);
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.retreated) continue;
+        const key = Math.floor(e.x / CELL_SIZE) * 4096 + Math.floor(e.y / CELL_SIZE);
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push(e);
+        order.set(e, live.length);
+        live.push(e);
+      }
+      const push = (e, dx, dy) => {
+        if (e.flying) { e.x += dx; e.y += dy; return; }
+        // same body radius as travel(), or a push could wedge a monster where it can no longer walk
+        if (this.nav.open(e.x + dx, e.y, 9)) e.x += dx;
+        if (this.nav.open(e.x, e.y + dy, 9)) e.y += dy;
+      };
+      for (const a of live) {
+        const gx = Math.floor(a.x / CELL_SIZE), gy = Math.floor(a.y / CELL_SIZE);
+        for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
+          for (const b of grid.get((gx + ox) * 4096 + gy + oy) || []) {
+            if (order.get(b) <= order.get(a) || !!a.flying !== !!b.flying) continue;
+            const reach = radius(a) + radius(b);
+            let dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
+            if (d >= reach) continue;
+            if (d < 0.01) { const t = order.get(b) * 2.4; dx = Math.cos(t); dy = Math.sin(t); d = 1; }
+            // a fixed small twist per pair, so a file of monsters on one line fans out sideways instead
+            // of only shoving each other along the line
+            const twist = (order.get(a) + order.get(b)) % 2 ? 0.35 : -0.35, cs = Math.cos(twist), sn = Math.sin(twist);
+            const overlap = (reach - d) * 0.5, ma = mass(a), mb = mass(b);
+            const nx = (dx * cs - dy * sn) / d, ny = (dx * sn + dy * cs) / d;
+            push(a, -nx * overlap * mb / (ma + mb) * 2, -ny * overlap * mb / (ma + mb) * 2);
+            push(b, nx * overlap * ma / (ma + mb) * 2, ny * overlap * ma / (ma + mb) * 2);
+          }
+        }
+      }
     }
 
     // fliers pick off the back line first: archers, farmers, builders and priests, then anyone, then the fire.

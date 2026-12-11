@@ -59,6 +59,7 @@
     raid.stage = 'guards';
     raid.elapsed = 0;
     raid.target.coreOpen = false;
+    raid.target.firstGuardDefeated = false;
     raid.target.counterattack = true;
     raid.target.alert = true;
     raid.target.reinforced = true;
@@ -204,6 +205,7 @@
         raid.hazard = null;
         raid.waveQueue = [];
         raid.target.coreOpen = true;
+        raid.target.firstGuardDefeated = true;
         game.notice('首领已倒下 · 全队进攻巢穴核心');
       }
     }
@@ -301,17 +303,8 @@
     raid.barrage = null;
     raid.rally = null;
     game.tracked = game.camp;
-    for (const unit of game.nestGuards(raid.target)) {
-      unit.pursuer = null;
-      if (!unit.finalBoss) continue;
-      const profile = BOSSES[raid.target.id - 1];
-      unit.finalBoss = false;
-      unit.maxHp = profile.health;
-      unit.hp = Math.min(unit.hp, unit.maxHp);
-      unit.strength = profile.damage;
-      unit.speed = profile.speed;
-      unit.ability = 3;
-    }
+    game.retireInactiveBosses();
+    for (const unit of game.nestGuards(raid.target)) unit.pursuer = null;
     game.notice('远征队正在撤回营地');
   }
 

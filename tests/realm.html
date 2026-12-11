@@ -348,11 +348,11 @@
     put(game.camp); game.interact();
     check('引龙古符交付后扩大视野并开启预警', game.parts.explore && game.exploration.radius === 8 && game.raidWarning);
     const dayBeforeGiant = game.day;
-    game.day = threats.CYCLOPS.bloodDay + 1;
+    game.day = LongNightRules.BLOOD_CYCLE;
     game.changePhase('blood');
     const giant = game.enemies.find(e => e.bloodAssault);
-    check('第二次血月（第 10 天）起由独眼巨人攻营，主巢首领留守', threats.CYCLOPS.bloodDay === 10 && giant?.kind === 'cyclops' &&
-      giant.hp >= threats.CYCLOPS.bloodHp && !giant.nest && !game.enemies.some(e => e.boss));
+    check('第一次血月就由 2000 生命的独眼巨人攻营', game.day === 5 && giant?.kind === 'cyclops' &&
+      giant.hp === 2000 && giant.maxHp === 2000 && !giant.nest && !game.enemies.some(e => e.boss));
     game.changePhase('blood');
     check('同一次血月只有一只攻营巨人', game.enemies.filter(e => e.bloodAssault).length === 1);
     giant.hp = 0;
@@ -360,12 +360,14 @@
     check('击杀攻营巨人掉落魔晶并保持主巢部件进度', game.loot.some(p => p.kind === 'tokens' && p.amount === 6) && !game.parts.battle && game.bossWins === 0);
     game.changePhase('day');
     game.day = dayBeforeGiant;
-    const boss = game.spawnBoss(game.map.nests[0]);
+    game.raid = { target: game.map.nests[0], team: game.residents.slice(0, 1), reinforcementsCalled: true };
+    const boss = game.spawnBoss(game.raid.target);
     game.bossWins = 2;
     boss.hp = 0;
     put(boss);
     game.update(0);
     check('第三场首领胜利保底收集战斗部件', game.parts.battle && game.materialCount === 4);
+    game.raid = null;
     game.enemies.length = 0;
     game.changePhase('day');
     game.phaseLeft = 1000;
@@ -597,8 +599,8 @@
       blood.day = 5;
       blood.changePhase('blood');
       blood.updateWorld(7);
-      check('首次血月一波 30 只，且没有巨人',
-        blood.enemies.filter(e => e.bloodWave).length === 30 && blood.enemies.every(e => !e.bloodAssault));
+      check('首次血月一波 30 只，并单独派出一只巨人',
+        blood.enemies.filter(e => e.bloodWave).length === 30 && blood.enemies.filter(e => e.bloodAssault).length === 1);
       check('之后每次血月每波多 10 只', [5, 10, 15, 30].map(LongNightRules.bloodWaveSize).join() === '30,40,50,80');
       blood.enemies = [];
       blood.updateWorld(49);
@@ -612,6 +614,13 @@
       blood.sendBloodWave(0);
       check('场内数量达到上限时，后续补齐同一波的余量', queued === 24 &&
         blood.enemies.filter(e => e.bloodWave).length === 24 && blood.bloodWave.left === 0);
+      blood.enemies.length = 0;
+      blood.day = 15;
+      for (const nest of blood.map.nests) blood.destroyNest(nest);
+      blood.changePhase('blood');
+      check('每过一次血月攻营巨人增加 200 生命，主巢尚未重建时仍会刷新',
+        [5, 10, 15, 20].map(threats.bloodCyclopsHealth).join() === '2000,2200,2400,2600' &&
+        blood.enemies.find(e => e.bloodAssault)?.maxHp === 2400);
     }
     const hunter = threatGame.makeResident({ x: threatGame.camp.x + 260, y: threatGame.camp.y }, 'archer', undefined, true);
     threatGame.residents.push(hunter);
@@ -633,8 +642,12 @@
     const nextWeek = threats.makeEnemy(threatGame, firstNest.entrances[0], 'scout');
     check('第七天出现更强的怪物变种', nextWeek.maxHp > original.maxHp && nextWeek.speed > original.speed && threats.monsterName(nextWeek) !== threats.monsterName(original));
     threatGame.enemies = [];
-    for (const nest of threatGame.map.nests) threatGame.spawnBoss(nest);
+    for (const nest of threatGame.map.nests) {
+      threatGame.raid = { target: nest, team: [hunter], reinforcementsCalled: true };
+      threatGame.spawnBoss(nest);
+    }
     check('三座主巢各有自己的首领', new Set(threatGame.enemies.filter(e => e.boss).map(e => threats.monsterName(e))).size === 3);
+    threatGame.raid = null;
     threatGame.enemies = [];
     threats.spread(threatGame, firstNest);
     const carrier = threatGame.enemies.find(p => p.kind === 'seeder');
@@ -741,18 +754,35 @@
       guards.every(e => e.pursuer === threatGame.player && threatGame.inPursuit(firstNest, e.pursuer)));
     const guard = guards.find(e => e.kind === 'priest');
     const guardDistance = distance(guard, threatGame.player);
-    threatGame.updateEnemies(0.05);
+    for (let frame = 0; frame < 6; frame++) threatGame.updateEnemies(0.05);
     check('被惊动的守卫主动出巢反击施法者', distance(guard, threatGame.player) < guardDistance);
     const leader = threatGame.makeResident(firstNest.entrances[1], 'warrior', undefined, true);
-    threatGame.raid = { target: firstNest, team: [leader], reinforcementsCalled: true };
+    const caveRaid = { target: firstNest, team: [leader], reinforcementsCalled: true };
+    threatGame.raid = caveRaid;
     threatGame.siegeCart = { ...leader, cooldown: 0 };
     threatGame.updateArmy(0);
     check('守卫在场时攻城车无法伤害核心', firstNest.hp === originalHealth);
-    firstNest.bossSpawnDay = 0;
+    firstNest.firstGuardDefeated = false;
     for (const enemy of guards) enemy.hp = 0;
+    threatGame.raid = null;
+    threatGame.checkNest(firstNest, [threatGame.player], 0);
+    check('单独探索清完主巢守卫后首领不出战，核心保持封闭',
+      !threatGame.nestGuards(firstNest).some(e => e.boss) && !firstNest.coreOpen && threatGame.coreDefended(firstNest));
+    threatGame.raid = caveRaid;
+    caveRaid.reinforcementsCalled = false;
+    threatGame.updateArmy(0);
+    for (const enemy of threatGame.nestGuards(firstNest)) enemy.hp = 0;
+    threatGame.checkNest(firstNest, [threatGame.player, leader], 0);
+    const retreatBoss = threatGame.nestGuards(firstNest).find(enemy => enemy.boss);
+    threatGame.toggleDefense();
+    threatGame.retireInactiveBosses();
+    check('普通远征撤退后首领离场，核心保持封闭', retreatBoss && !threatGame.enemies.includes(retreatBoss) &&
+      !firstNest.firstGuardDefeated && threatGame.coreDefended(firstNest));
+    threatGame.defending = false;
+    threatGame.raid = caveRaid;
     threatGame.checkNest(firstNest, [threatGame.player, leader], 0);
     const alertBoss = threatGame.nestGuards(firstNest).find(enemy => enemy.boss);
-    check('首波警戒守卫全灭后首领出现，核心继续受保护', !!alertBoss && threatGame.coreDefended(firstNest));
+    check('同日再次远征可重新迎战首领，核心继续受保护', !!alertBoss && alertBoss !== retreatBoss && threatGame.coreDefended(firstNest));
     alertBoss.hp = 0;
     threatGame.checkNest(firstNest, [threatGame.player, leader], 0);
     threatGame.shoot(threatGame.player, toNest, 630, '');
@@ -1093,6 +1123,44 @@
     nightWatch.update(0.5);
     check('居民在主营地每秒恢复一点生命', wounded.hp === 10.5 && LongNightRules.residentMaxHp(wounded) === 20);
 
+    {
+      const town = new LastStandRealm.Realm(document.createElement('canvas'));
+      town.restart();
+      town.map.ruins.clear();
+      town.nav.invalidate();
+      town.selectWorkshop('archer');
+      const shop = town.workshops.get('archer');
+      shop.tools = 1;
+      shop.rank = 2;
+      const recruit = town.makeResident(town.camp, 'resident', undefined, true);
+      const traveler = town.makeResident(shop, 'resident');
+      town.residents.push(traveler, recruit);
+      town.changePhase('night');
+      town.updateResidents(0.05);
+      check('入夜后已回营居民去领工具，在途难民先回营', recruit.walking && /领取/.test(recruit.activity) &&
+        !traveler.arrived && traveler.role === 'resident' && shop.tools === 1);
+      for (let frame = 0; frame < 120 && recruit.role === 'resident'; frame++) town.updateResidents(0.05);
+      check('夜间领完猎弓按工坊等级转职，只扣一把库存', recruit.role === 'archer' && recruit.tier === 1 && shop.tools === 0);
+      const invader = town.spawnEnemy({ x: recruit.x, y: recruit.y + 32 });
+      town.updateResidents(0.05);
+      check('夜间新转职的弓箭手立即加入营地防守', invader && town.shots.some(shot => shot.source === recruit));
+
+      town.enemies.length = 0;
+      town.residents = [recruit];
+      const reserve = town.makeResident(town.camp, 'resident', undefined, true);
+      town.residents.push(reserve);
+      shop.tools = 1;
+      const walls = [shop.cell - 1, shop.cell + 1, shop.cell - COLS, shop.cell + COLS];
+      for (const tile of walls) town.createWall(tile);
+      town.nav.invalidate();
+      town.changePhase('blood');
+      town.updateResidents(0.05);
+      check('血月工坊无法到达时，待命居民回防且库存保留', reserve.activity === '夜间守营' && reserve.role === 'resident' && shop.tools === 1);
+      for (const tile of walls) town.removeWallAt(tile);
+      for (let frame = 0; frame < 120 && reserve.role === 'resident'; frame++) town.updateResidents(0.05);
+      check('血月恢复通路后可以领取工具转职', reserve.role === 'archer' && shop.tools === 0);
+    }
+
     nightWatch.camp.level = 1;
     const sentryArcher = nightWatch.residents[3];
     const sentryWarrior = wounded;
@@ -1134,6 +1202,41 @@
     check('血月会迎击实际围墙防区内超出标记领地的敌人',
       !nightWatch.inTerritory(bloodInvader, 40) && nightWatch.defenseArea.has(cell(bloodInvader.x, bloodInvader.y)) &&
       sentryWarrior.x > watchCamp.x);
+    {
+      // monsters just outside the walls never draw fighters through the gate at night
+      nightWatch.enemies.length = 0;
+      for (let y = -3; y <= 3; y++) {
+        for (let x = -3; x <= 3; x++) {
+          if (Math.abs(x) === 3 || Math.abs(y) === 3) nightWatch.createWall(watchCamp.cell + x + y * COLS);
+        }
+      }
+      const east = watchCamp.cell + 3;
+      nightWatch.createWall(east, true, [east - COLS, east, east + COLS]);
+      nightWatch.nav.invalidate();
+      nightWatch.updateDefense();
+      const lurker = nightWatch.spawnEnemy(center(east + 1));
+      Object.assign(sentryWarrior, { x: watchCamp.x, y: watchCamp.y, route: null, cooldown: 0 });
+      const before = { x: sentryWarrior.x, y: sentryWarrior.y };
+      const sortie = nightWatch.interceptNightAttack(sentryWarrior, 0.05);
+      const held = distance(sentryWarrior, before) === 0;
+      const ringed = nightWatch.defenseArea.size > 0 && nightWatch.beyondWalls(lurker) && nightWatch.isCampThreat(lurker);
+      Object.assign(lurker, center(watchCamp.cell + 1));
+      const chase = nightWatch.interceptNightAttack(sentryWarrior, 0.05);
+      check('围墙闭合时夜间战斗兵种不出门追击墙外怪物，墙内的照常迎击', ringed && !sortie && held &&
+        !nightWatch.beyondWalls(lurker) && chase);
+      for (const i of [...nightWatch.walls.keys()]) if (i % COLS !== east % COLS || Math.abs(i - east) <= COLS) nightWatch.walls.delete(i);
+      for (const i of [east - COLS, east, east + COLS]) nightWatch.createWall(i);
+      nightWatch.nav.invalidate();
+      nightWatch.updateDefense();
+      Object.assign(lurker, center(east + 1));
+      Object.assign(sentryWarrior, { x: watchCamp.x, y: watchCamp.y + 2 * LastStandMap.SIZE, route: null });
+      const line = !nightWatch.defenseArea.size && nightWatch.walls.size === 7 && nightWatch.beyondWalls(lurker);
+      check('只有一段墙时，隔着墙的怪物也算墙外不出击', line && !nightWatch.interceptNightAttack(sentryWarrior, 0.05));
+      nightWatch.walls.clear();
+      nightWatch.nav.invalidate();
+      nightWatch.updateDefense();
+      lurker.hp = 0;
+    }
     {
       let wallSave;
       const siege = new LastStandRealm.Realm(document.createElement('canvas'), {
@@ -1797,23 +1900,18 @@
     check('旧决战存档取消护柱和旧预警，并保留首领生命比例', migrated?.hp === migrated?.maxHp / 2 &&
       migrated.shield === 0 && !court.raid.hazard && !court.enemies.some(e => e.wardPillar || e.raidGuard));
     court.keyDown('KeyV');
-    check('夜间也可以要求决战队撤退', court.raid.returning && court.tracked === court.camp);
+    check('夜间也可以要求决战队撤退，决战首领随即离场', court.raid.returning && court.tracked === court.camp && !court.enemies.includes(migrated));
     {
       const defense = new LastStandRealm.Realm(document.querySelector('canvas'), mageStorage);
       defense.restart();
-      defense.day = threats.CYCLOPS.bloodDay;
+      const secondBloodDay = LongNightRules.BLOOD_CYCLE * 2;
+      defense.day = secondBloodDay;
       defense.map.ruins.clear();
       defense.nav.invalidate();
-      defense.camp.level = LongNightRules.MAX_CAMP_LEVEL;
       defense.changePhase('blood');
-      check('第六夜的巨人与首波小怪错开出场', !defense.enemies.some(e => e.bloodAssault));
-      defense.phaseLeft -= threats.CYCLOPS.firstBloodDelay;
-      defense.camp.level--;
-      defense.sendBloodGiant();
-      check('第六夜尚未升到四级时暂缓独眼巨人', !defense.enemies.some(e => e.bloodAssault));
-      defense.camp.level = LongNightRules.MAX_CAMP_LEVEL;
-      defense.sendBloodGiant();
       const attacker = defense.enemies.find(e => e.bloodAssault);
+      check('第二次血月在低级营地也会立即生成 2200 生命的巨人', defense.camp.level === 0 &&
+        attacker?.maxHp === 2200 && !defense.enemies.some(e => e.bloodWave));
       Object.assign(attacker, { x: defense.camp.x + 102, y: defense.camp.y });
       Object.assign(defense.player, { x: defense.camp.x + 135, y: defense.camp.y });
       const ally = defense.makeResident(defense.camp, 'warrior', undefined, true);
@@ -1826,14 +1924,15 @@
       threats.updateAbility(defense, attacker, 0.7);
       check('重砸伤及范围内的战士，走出预警圈的国王可以躲开', !attacker.smash && defense.player.hp === 10 &&
         ally.hp === 20 - attacker.strength);
-      check('血月后的怪物按轮次加强', attacker.maxHp === Math.round(threats.CYCLOPS.bloodHp * (1 + attacker.threatTier * 0.28) * 1.2) &&
+      check('巨人生命按独立曲线成长，伤害延续原阶段加成', attacker.maxHp === 2200 &&
         attacker.strength === Math.round((threats.CYCLOPS.bloodDamage + attacker.threatTier) * 1.1) && threats.bloodGrowth(defense).passed === 1);
       defense.hitEnemy(attacker, 10, defense.player);
       check('巨人挥击后露出独眼破绽，受伤提高 35%', attacker.eyeOpen > 0 && attacker.hp === attacker.maxHp - 13.5);
       defense.saveCheckpoint();
       defense.resume();
       const savedGiant = defense.enemies.find(e => e.bloodAssault);
-      check('读档保留血月首领的破绽与单次出场记录', savedGiant?.eyeOpen > 0 && defense.bloodGiantDay === threats.CYCLOPS.bloodDay);
+      check('读档保留血月首领的破绽与单次出场记录', savedGiant?.eyeOpen > 0 &&
+        savedGiant.hp === attacker.hp && defense.bloodGiantDay === secondBloodDay);
       defense.sendBloodGiant();
       check('读档后血月不会重复派遣巨人', defense.enemies.filter(e => e.bloodAssault).length === 1);
       const wallCell = defense.camp.cell + 3;
@@ -1849,6 +1948,14 @@
       defense.nextDay();
       threats.updateAbility(defense, savedGiant, 0.05);
       check('天亮时存活的攻营巨人撤离', savedGiant.retreatTime > 0 && !savedGiant.smash);
+
+      const oldBlood = JSON.parse(magicSave);
+      const oldGiant = oldBlood.enemies.find(e => e.bloodAssault);
+      Object.assign(oldGiant, { hp: 45, maxHp: 90 });
+      magicSave = JSON.stringify(oldBlood);
+      defense.resume();
+      const migratedGiant = defense.enemies.find(e => e.bloodAssault);
+      check('旧存档血月巨人使用新生命曲线并保留已损失的比例', migratedGiant?.maxHp === 2200 && migratedGiant.hp === 1100);
     }
     {
       // three cyclops blows kill the king even by the fire: each blow stops his healing for 6 s
@@ -2471,8 +2578,29 @@
         damage: startHealth - trial.residents.reduce((sum, p) => sum + p.hp, 0), enemiesLeft: trial.enemies.length };
     }
     defenseBenchmark = [0, 1, 2].map(measureDefense);
-    check('用同一队守军和来袭阵容记录三种防线的有效射击轮次', defenseBenchmark.every(row => row.shots >= row.hits && row.firstInjury > 0) &&
-      defenseBenchmark[1].firstInjury > defenseBenchmark[0].firstInjury && defenseBenchmark[2].firstInjury > defenseBenchmark[0].firstInjury);
+    {
+      // monsters no longer stack on one another; walls still hold them; fliers and walkers do not shove each other
+      const crowd = new LastStandRealm.Realm(document.createElement('canvas'));
+      crowd.restart();
+      crowd.map.ruins.clear(); crowd.map.brush.clear(); crowd.nav.invalidate();
+      const spot = center(crowd.camp.cell + 6);
+      const wallTile = crowd.camp.cell + 5;
+      crowd.createWall(wallTile);
+      const pack = Array.from({ length: 12 }, (_, i) => threats.makeEnemy(crowd, { x: spot.x + (i % 2), y: spot.y }, i % 4 ? 'grunt' : 'breaker'));
+      for (let frame = 0; frame < 30; frame++) crowd.separateEnemies();
+      let closestPair = Infinity;
+      for (let i = 0; i < pack.length; i++) for (let j = i + 1; j < pack.length; j++) closestPair = Math.min(closestPair, distance(pack[i], pack[j]));
+      check('同一处刷出的怪物会互相挤开，不再叠在一起，也不会被挤进墙里', closestPair > 24 &&
+        pack.every(e => crowd.nav.open(e.x, e.y, 9) && LastStandMap.cell(e.x, e.y) !== wallTile));
+      crowd.enemies = [];
+      const walker = threats.makeEnemy(crowd, spot, 'grunt'), flier = threats.makeEnemy(crowd, spot, 'bat');
+      crowd.separateEnemies();
+      check('飞行的夜蝠和地面怪物互不推挤', walker.x === spot.x && walker.y === spot.y && flier.x === spot.x && flier.y === spot.y);
+    }
+    // no injury inside the 30-second trial counts as later than any injury
+    const injuredAt = row => row.firstInjury ?? Infinity;
+    check('用同一队守军和来袭阵容记录三种防线的有效射击轮次', defenseBenchmark.every(row => row.shots >= row.hits && injuredAt(row) > 0) &&
+      injuredAt(defenseBenchmark[1]) > injuredAt(defenseBenchmark[0]) && injuredAt(defenseBenchmark[2]) > injuredAt(defenseBenchmark[0]));
 
     // ---- corner layout: camp in a cliff-backed corner, main cave in the far corner, spore nests in the side corners
     let cornerSaved = null;
@@ -2560,6 +2688,10 @@
         cornerGame.message.includes('小型魔窟') && cornerGame.coreDefended(lair));
       for (const guard of lairGuards) guard.hp = 0;
       cornerGame.checkNest(lair, [cornerGame.player], 0.05);
+      check('单独探索小型魔窟时清完守卫也不会触发首领', !cornerGame.nestGuards(lair).some(e => e.boss) && cornerGame.coreDefended(lair));
+      const leader = cornerGame.makeResident(cornerGame.player, 'warrior', undefined, true);
+      cornerGame.raid = { target: lair, team: [leader], reinforcementsCalled: true };
+      cornerGame.checkNest(lair, [cornerGame.player, leader], 0.05);
       const lairBoss = cornerGame.nestGuards(lair).find(e => e.boss);
       check('守卫倒下后魔窟独眼巨人作为首领现身', lairBoss?.kind === 'cyclops' && lairBoss.title === '魔窟独眼巨人' && lairBoss.hitRadius === 25);
       lairBoss.hp = 0;
@@ -2567,6 +2699,7 @@
       cornerGame.update(0.05);
       cornerGame.checkNest(lair, [cornerGame.player], 0.05);
       check('击败魔窟首领后核心暴露，但不掉暮巢心核', lair.coreOpen && !cornerGame.coreDefended(lair) && !cornerGame.loot.some(p => p.kind === 'battle'));
+      cornerGame.raid = null;
       cornerGame.raidTarget = lair;
       cornerGame.dispatchRaid(true);
       check('主巢决战不能选小型魔窟', !cornerGame.raid && cornerGame.message.includes('小型魔窟'));
