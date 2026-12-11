@@ -242,8 +242,8 @@
       button(341, 368, 278, 51, '保存并返回主菜单', () => game.saveManually(true))];
     if (game.modal === 'raid') {
       const finalAvailable = game.camp.level >= MAX_CAMP_LEVEL;
-      return [close, ...game.discoveredNests().map((n, i) => button(185 + i * 199, 182, 186, 46, '巢穴 ' + n.id,
-        () => { if (n.hp > 0) game.raidTarget = n; }, n.hp ? `${Math.ceil(n.hp)}/${n.maxHp} 耐久` : '修复中', game.raidTarget === n)),
+      return [close, ...game.discoveredNests().map((n, i) => button(185 + i * 199, 182, 186, 46, n.minor ? '小型魔窟' : '巢穴 ' + n.id,
+        () => { if (n.hp > 0) game.raidTarget = n; }, n.hp ? `${Math.ceil(n.hp)}/${n.maxHp} 耐久` : n.minor ? '已摧毁' : '修复中', game.raidTarget === n)),
       ...tiles(game, game.raidCandidates(), (p, x, y) => button(185 + x * 199, 253 + y * 58, 186, 46,
         residentIdentity(p), () => game.togglePerson(p.id), residentName(p) + (game.selected.has(p.id) ? ' · 已选派' : ' · 留守'), game.selected.has(p.id))),
       button(finalAvailable ? 273 : 365, 454, finalAvailable ? 180 : 230, 52, '普通远征', () => game.dispatchRaid(), '一名战士与一名弓箭手起', true),
@@ -458,7 +458,7 @@
         return { ...p, color: peril ? '#ed9680' : p.cell === target ? '#bce7aa' : '#e3cb8f', label: note ? `难民营 · ${note}` : '难民营' };
       }),
       ...(guide ? [{ x: guide.x, y: guide.y, color: '#9fe2bf', label: target === null ? '招募队返程' : '招募队' }] : []),
-      ...game.map.nests.map(p => ({ ...p, color: p.hp > 0 ? '#e38883' : '#81716a', label: '巢穴 ' + p.id })),
+      ...game.map.nests.map(p => ({ ...p, color: p.hp > 0 ? '#e38883' : '#81716a', label: p.minor ? '小型魔窟' : '巢穴 ' + p.id })),
       ...game.satelliteNests.map(p => ({ ...p, color: ['#9fb17b', '#d1b878', '#db8f9d'][(p.stage || 1) - 1],
         label: '孢囊小巢 ' + (p.stage || 1) + ' 阶' })),
       ...game.map.materials.filter(p => !p.taken).map(p => ({ ...p, color: '#a5b9e6', label: PARTS.explore })),
@@ -875,9 +875,9 @@
       game.text(spell.name, 448, 194, 24, spell.color, 'left', '800');
       game.text(description, 448, 228, 14, TEXT);
       game.text(effects, 448, 253, 13, TEXT);
-      game.text(`冷却 ${current.recovery} 秒`, 448, 277, 13, MUTE);
+      game.text(`冷却 ${current.recovery} 秒` + (spell.castCost ? ` · 每次施放 ${spell.castCost} 魔晶` : ''), 448, 277, 13, MUTE);
       if (next) game.text(`下阶 · ${SPELL_DETAILS[key](next)[1]}`, 448, 294, 12, GOLD);
-      game.text(`法杖普攻 ${game.staffDamage} · 射击间隔 ${game.staffInterval} 秒`, 448, 430, 13, TEXT);
+      game.text(`法杖普攻 ${game.staffDamage} · 射击间隔 ${game.staffInterval} 秒 · 射程 ${root.LongNightRules.STAFF_RANGE}`, 448, 430, 13, TEXT);
       game.text(game.parts.explore ? '在篝火旁研习法术，白昼可为 Q、E 更换装备。' : '将引龙古符带回营地，解锁法术与牧师。', 480, 505, 13, MUTE, 'center');
     } else if (game.modal === 'specialty') {
       const person = game.specialtyTarget;

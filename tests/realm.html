@@ -184,6 +184,7 @@
     game.buyTool('farmer');
     const farmer = () => game.residents.find(p => p.role === 'farmer');
     check('没有农舍地块时农民等待玩家选址，不再自建', advance(() => farmer()?.activity === '等待农舍选址', 20) && !game.farms.size);
+    check('新农民一转职就进入农舍选址', game.buildMode === 'field' && game.farmPlotPrompt && /新农民需要农舍/.test(game.message));
     let plotPoint = null;
     for (let r = 3; r < 9 && !plotPoint; r++) for (const [dx, dy] of [[r, -r], [-r, -r], [r, r], [-r, r]]) {
       const point = { x: game.camp.x + dx * 40, y: game.camp.y + dy * 40 };
@@ -196,15 +197,16 @@
     game.plan('field', plotPoint);
     const farm = game.farms.get(plotView.i);
     check('玩家框选 2×2 农舍地块，不收费', plotView.tiles.length === 4 && !!farm && game.farmTiles.size === 4 && game.coins === beforePlot);
+    game.update(0.05);
+    check('农民都有农舍后自动退出选址', game.buildMode === null && !game.farmPlotPrompt);
     check('农民前去搭建玩家框选的农舍', advance(() => farm.buildLeft === 0, 25));
     const harvest = game.coins;
     game.herds.length = 0;
-    check('农舍每 84 个工作秒产出 4 金，白天留在农民身上', advance(() => farmer().carrying === 4, 92));
-    game.fieldwork(farmer(), 84);
-    check('白天产出继续累积，不回营交钱', farmer().carrying === 8 && (advance(() => false, 4), farmer().carrying === 8));
-    game.changePhase('night');
-    check('入夜后农民回营一次交齐', advance(() => farmer().carrying === 0, 20) && game.coins >= harvest + 8);
-    game.changePhase('day');
+    check('农舍每 60.8 个工作秒产出 7 金，不满 10 金先留在身上', advance(() => farmer().carrying === 7, 68) &&
+      (advance(() => false, 4), farmer().carrying === 7));
+    game.fieldwork(farmer(), 60.8);
+    check('攒满 10 金白天就回营交付，不等入夜', farmer().carrying === 14 && !game.night &&
+      advance(() => farmer().carrying === 0, 20) && game.coins >= harvest + 14);
     game.phaseLeft = 1000;
     game.upgrade(); game.upgrade(); put(game.camp);
     check('营地可升级到三级以制作祭坛部件', game.camp.level === 3);
@@ -218,10 +220,10 @@
       [...game.farmTiles].sort().join() === originalPlot && game.farmTiles.size === 4);
     Object.assign(farmer(), { x: farm.x, y: farm.y, carrying: 0 });
     farm.work = 0;
-    game.fieldwork(farmer(), 73);
+    game.fieldwork(farmer(), 51.8);
     const stillGrowing = farmer().carrying === 0;
     game.fieldwork(farmer(), 1);
-    check('石砌农舍每 74 个工作秒产出 5 金', stillGrowing && farmer().carrying === 5);
+    check('石砌农舍每 52.8 个工作秒产出 9 金', stillGrowing && farmer().carrying === 9);
     game.camp.level = 2;
     check('二级营地暂不可升级三级农舍', !!game.inspectPlacement('farm', farm).problem);
     game.camp.level = 3;
@@ -232,8 +234,8 @@
       [...game.farmTiles].sort().join() === originalPlot);
     Object.assign(farmer(), { x: farm.x, y: farm.y, carrying: 0 });
     farm.work = 0;
-    game.fieldwork(farmer(), 66);
-    check('三级农民每 66 个工作秒产出 7 金', farmer().carrying === 7);
+    game.fieldwork(farmer(), 48);
+    check('三级农民每 48 个工作秒产出 12 金', farmer().carrying === 12);
     game.saveCheckpoint();
     const oldFarmSave = JSON.parse(saved);
     oldFarmSave.farms[0][1].size = 4;
@@ -351,7 +353,7 @@
     restoredLegacy.resume();
     check('旧的长方形存档可以按原地形读档', restoredLegacy.state === 'playing' && restoredLegacy.map.rows === 50 &&
       restoredLegacy.exploration.tiles.length === 5000 && restoredLegacy.map.brush instanceof Set);
-    check('旧战士按新上限增加生命并保留受伤差额', restoredLegacy.residents.find(person => person.id === 999)?.hp === 12);
+    check('旧战士按新上限增加生命并保留受伤差额', restoredLegacy.residents.find(person => person.id === 999)?.hp === 7 + LongNightRules.ROLES.warrior.hp - 9);
     check('旧存档中的未建工坊预留地块会释放', !restoredLegacy.claimed.has(legacyPlot));
     check('旧存档中的独立祭坛迁移到主营地', restoredLegacy.map.altar?.cell === restoredLegacy.camp.cell && !restoredLegacy.claimed.has(legacyAltar));
     check('旧清明存档进入次日且不会重复结息', restoredLegacy.phase === 'day' && restoredLegacy.day === oldSave.day + 1 &&
@@ -434,8 +436,23 @@
       const lesson = new LastStandRealm.Realm(document.createElement('canvas'));
       const tip = () => LongNightTutorial.lessons[lesson.tutorial.step].hint(lesson, lesson.tutorial)[0];
       LongNightTutorial.start(lesson, 6);
+      const crystals = lesson.loot.find(item => item.kind === 'tokens');
+      lesson.update(0.05);
+      check('法术课从探索过的可到达地块开始教拾取魔晶', crystals && lesson.tracked === crystals && lesson.exploration.has(crystals) &&
+        distance(lesson.player, crystals) > LongNightRules.CRYSTAL_PICKUP_RADIUS && lesson.tokens === 0 && /紫色魔晶/.test(tip()));
       lesson.attackStaff(true);
-      check('法术课先教唤醒法杖，唤醒前不能攻击', /唤醒法杖/.test(tip()) && !lesson.shots.length);
+      check('法术课尚未唤醒法杖时无法攻击', !lesson.shots.length);
+      for (let frame = 0; frame < 180 && lesson.loot.includes(crystals); frame++) {
+        lesson.travel(lesson.player, crystals, lesson.playerPace, 0.05);
+        lesson.update(0.05);
+      }
+      check('走近时走正式拾取流程，魔晶入账并触发吸入动画', lesson.tokens === 30 && !lesson.loot.includes(crystals) &&
+        lesson.crystalPickups.some(pickup => pickup.amount === 30));
+      lesson.update(0.05);
+      check('拾取一次后引导回营，仍可支付唤醒费用', lesson.tokens === 30 && lesson.tracked === lesson.camp && /唤醒法杖/.test(tip()));
+      Object.assign(lesson.player, { x: lesson.camp.x, y: lesson.camp.y });
+      lesson.awakenStaff();
+      check('拾到的教学魔晶能唤醒法杖并进入射击指引', lesson.staffAwake && lesson.tokens === 30 - LongNightRules.STAFF_AWAKEN_COST && /发射/.test(tip()));
       LongNightTutorial.start(lesson, 7);
       check('升阶课预建猎弓工坊并备足升级费，提示走「升阶」页', lesson.workshops.has('archer') &&
         !lesson.inspectWorkshopUpgrade('archerUpgrade').problem && /升级猎弓工坊/.test(tip()));
@@ -515,20 +532,21 @@
       blood.day = 5;
       blood.changePhase('blood');
       blood.updateWorld(7);
-      check('首次血月三路合计一波 50 只（翻倍），且没有巨人',
-        blood.enemies.filter(e => e.bloodWave).length === 50 && blood.enemies.every(e => !e.bloodAssault));
+      check('首次血月一波 30 只，且没有巨人',
+        blood.enemies.filter(e => e.bloodWave).length === 30 && blood.enemies.every(e => !e.bloodAssault));
+      check('之后每次血月每波多 10 只', [5, 10, 15, 30].map(LongNightRules.bloodWaveSize).join() === '30,40,50,80');
       blood.enemies = [];
       blood.updateWorld(49);
       check('血月两波间隔 50 秒', !blood.enemies.some(e => e.bloodWave));
       blood.updateWorld(1);
-      check('清出场地后血月后续一波仍派遣 50 只', blood.enemies.filter(e => e.bloodWave).length === 50);
+      check('清出场地后血月后续一波仍派遣 30 只', blood.enemies.filter(e => e.bloodWave).length === 30);
       blood.enemies = Array.from({ length: blood.enemyCapacity - 6 }, () => ({ hp: 1 }));
       blood.sendBloodWave(50);
       const queued = blood.bloodWave.left;
       blood.enemies = [];
       blood.sendBloodWave(0);
-      check('场内数量达到上限时，后续补齐同一波的余量', queued === 44 &&
-        blood.enemies.filter(e => e.bloodWave).length === 44 && blood.bloodWave.left === 0);
+      check('场内数量达到上限时，后续补齐同一波的余量', queued === 24 &&
+        blood.enemies.filter(e => e.bloodWave).length === 24 && blood.bloodWave.left === 0);
     }
     const hunter = threatGame.makeResident({ x: threatGame.camp.x + 260, y: threatGame.camp.y }, 'archer', undefined, true);
     threatGame.residents.push(hunter);
@@ -1008,7 +1026,7 @@
     check('入夜中止远征，五种职业都回到篝火附近', !nightWatch.raid &&
       nightWatch.residents.every(person => distance(person, nightWatch.camp) < LongNightRules.CAMP_RANGE));
     nightWatch.update(0.5);
-    check('居民在主营地每秒恢复一点生命', wounded.hp === 10.5 && LongNightRules.residentMaxHp(wounded) === 14);
+    check('居民在主营地每秒恢复一点生命', wounded.hp === 10.5 && LongNightRules.residentMaxHp(wounded) === 20);
 
     nightWatch.camp.level = 1;
     const sentryArcher = nightWatch.residents[3];
@@ -1223,8 +1241,8 @@
     expedition.changePhase('blood');
     expedition.enemies.length = 0;
     expedition.sendBloodWave(7);
-    check('第九天血月多路一波合计 50 只怪，场内上限随夜袭翻倍', expedition.day === 9 &&
-      expedition.enemies.filter(e => e.bloodWave).length === 50 && expedition.enemyCapacity === Math.ceil(84 * expedition.enemyPressure));
+    check('第九天血月多路一波合计 30 只怪，场内上限随夜袭翻倍', expedition.day === 9 &&
+      expedition.enemies.filter(e => e.bloodWave).length === 30 && expedition.enemyCapacity === Math.ceil(84 * expedition.enemyPressure));
     expedition.camp.level = 1;
     expedition.map.ruins.clear();
     expedition.nav.invalidate();
@@ -1310,9 +1328,9 @@
       const original = military.workshops.get('warrior');
       military.finishPlan(military.plans.get(tile));
       const veteran = military.residents.find(p => p.id === 7);
-      check('兵营升级可读档，完工保留原址与剑盾，全体战士升为重装（生命 14→17）', military.workshops.get('warrior') === original && original.cell === tile &&
+      check('兵营升级可读档，完工保留原址与剑盾，全体战士升为重装（生命 20→26）', military.workshops.get('warrior') === original && original.cell === tile &&
         original.rank === 2 && original.tools === 1 && military.roleUpgraded('warrior') && !military.plans.size &&
-        veteran.tier === 1 && veteran.hp === 17);
+        veteran.tier === 1 && veteran.hp === 26);
       military.buyTool('warrior');
       check('高级兵营仍能购置剑盾', original.tools === 2 && military.coins === 50);
 
@@ -1397,6 +1415,7 @@
     mage.keyDown('Space');
     mage.keyUp('Space');
     check('唤醒后普攻提高至两点伤害', mage.shots.length === 1 && mage.shots[0].damage === 2);
+    check('法杖射程缩到 270', Math.round(mage.shots[0].life * Math.hypot(mage.shots[0].vx, mage.shots[0].vy)) === 270);
     mage.evolve('magic');
     mage.updatePlayer(0.65);
     mage.keyDown('Space');
@@ -1417,11 +1436,13 @@
     mage.pointer.used = false;
     const target = { x: mage.player.x + 78, y: mage.player.y };
     const victim = threats.makeEnemy(mage, target, 'breaker');
+    check('魔晶不足时不能施放法术', mage.castSpell('KeyQ', true) === false && !mage.spells.length && /需要 2 枚魔晶/.test(mage.message));
+    mage.tokens = 20;
     mage.castSpell('KeyQ', true);
     mage.updateSpells(0.2);
     check('落雷先显示预警再命中', victim.hp === victim.maxHp && mage.spells[0].key === 'KeyQ');
     mage.updateSpells(0.4);
-    check('落雷施放不消耗魔晶且冷却中不能连放', (mage.castSpell('KeyQ', true), victim.hp === victim.maxHp - 6 && mage.tokens === 0 && mage.spells.length === 1));
+    check('落雷每次施放消耗 2 枚魔晶，冷却中不能连放也不扣魔晶', (mage.castSpell('KeyQ', true), victim.hp === victim.maxHp - 6 && mage.tokens === 18 && mage.spells.length === 1));
     mage.updateSpells(0.22);
     check('落雷余闪仍可见且不会再次结算伤害', mage.spells[0]?.flashed && victim.hp === victim.maxHp - 6);
     mage.castSpell('KeyE', true);
@@ -1477,7 +1498,7 @@
       wizard.castSpell('KeyQ');
       const qCooldown = wizard.spellTimers.KeyQ;
       wizard.updateSpells(0.55);
-      check('满阶落雷扩大范围并增强两段伤害，冷却缩短', wizard.tokens === 6 && qCooldown === 8 &&
+      check('满阶落雷扩大范围并增强两段伤害，冷却缩短', wizard.tokens === 4 && qCooldown === 8 &&
         close.hp === close.maxHp - 12 && fringe.hp === fringe.maxHp - 7);
       const pull = threats.makeEnemy(wizard, { ...target, x: target.x + 130 }, 'scout');
       wizard.castSpell('KeyE');
@@ -1624,14 +1645,14 @@
     restoredCourt.upgrade(); restoredCourt.modal = null;
     const champion = restoredCourt.makeResident(restoredCourt.camp, 'warrior', undefined, true);
     champion.tier = 1;
-    champion.hp = 17;
+    champion.hp = 26;
     restoredCourt.residents.push(champion);
     restoredCourt.specialtyTarget = champion;
     restoredCourt.coins = 22;
     restoredCourt.chooseSpecialty('assassin');
     const bleedingTarget = threats.makeEnemy(restoredCourt, restoredCourt.player, 'breaker');
     restoredCourt.strike(champion, bleedingTarget);
-    check('四级营地可培养刺客并施加流血', restoredCourt.camp.level === 4 && champion.hp === 14 &&
+    check('四级营地可培养刺客并施加流血', restoredCourt.camp.level === 4 && champion.hp === 20 &&
       champion.specialty === 'assassin' && bleedingTarget.bleed === 3 && bleedingTarget.hp === bleedingTarget.maxHp - 4);
     const court = restoredCourt;
     court.residents.push(...Array.from({ length: 17 }, (_, i) => court.makeResident(court.camp, i < 8 ? 'archer' : 'warrior', undefined, true)));
@@ -1735,11 +1756,11 @@
       defense.residents.push(ally);
       defense.updateEnemies(0);
       threats.updateAbility(defense, attacker, 1);
-      check('巨人重砸先蓄力，期间玩家与战士均未受伤', attacker.smash && defense.player.hp === 10 && ally.hp === 14);
+      check('巨人重砸先蓄力，期间玩家与战士均未受伤', attacker.smash && defense.player.hp === 10 && ally.hp === 20);
       defense.player.y += 90;
       threats.updateAbility(defense, attacker, 0.7);
       check('重砸伤及范围内的战士，走出预警圈的国王可以躲开', !attacker.smash && defense.player.hp === 10 &&
-        ally.hp === 14 - attacker.strength);
+        ally.hp === 20 - attacker.strength);
       check('血月后的怪物按轮次加强', attacker.maxHp === Math.round(threats.CYCLOPS.bloodHp * (1 + attacker.threatTier * 0.28) * 1.2) &&
         attacker.strength === Math.round((threats.CYCLOPS.bloodDamage + attacker.threatTier) * 1.1) && threats.bloodGrowth(defense).passed === 1);
       defense.hitEnemy(attacker, 10, defense.player);
@@ -1759,10 +1780,31 @@
       defense.attackWall(savedGiant, wall, 0.05);
       threats.updateAbility(defense, savedGiant, 1.7);
       check('攻墙重砸只扣一段墙的耐久，完好的墙保护身后的居民', wall.hp === 18 - (12 + 2 * savedGiant.threatTier) &&
-        defense.residents[0].hp === 14 - savedGiant.strength);
+        defense.residents[0].hp === 20 - savedGiant.strength);
       defense.nextDay();
       threats.updateAbility(defense, savedGiant, 0.05);
       check('天亮时存活的攻营巨人撤离', savedGiant.retreatTime > 0 && !savedGiant.smash);
+    }
+    {
+      // three cyclops blows kill the king even by the fire: each blow stops his healing for 6 s
+      const arena = new LastStandRealm.Realm(document.createElement('canvas'));
+      arena.restart();
+      arena.phaseLeft = 1000;
+      const giant = threats.makeEnemy(arena, { x: arena.player.x + 30, y: arena.player.y }, 'cyclops');
+      arena.enemies = [];
+      const hpAfter = [];
+      for (let n = 0; n < 3; n++) {
+        Object.assign(giant, { x: arena.player.x + 30, y: arena.player.y, cooldown: 0, stunned: 0, smash: null });
+        arena.player.invuln = 0;
+        threats.windUpCyclops(arena, giant, arena.player);
+        threats.updateAbility(arena, giant, 1.7);
+        hpAfter.push(arena.player.hp);
+        if (n < 2) for (let frame = 0; frame < 110; frame++) arena.update(0.05);
+      }
+      check('独眼巨人三下砸死营地旁的国王，挨砸后 6 秒不回血', arena.nearCamp && hpAfter.join() === '6,2,-2');
+      check('战士 20 血、重装 26 血，盾卫 42 血，刺客 20 血', LongNightRules.residentMaxHp({ role: 'warrior' }) === 20 &&
+        LongNightRules.residentMaxHp({ role: 'warrior', tier: 1 }) === 26 && LongNightRules.residentMaxHp({ role: 'warrior', specialty: 'shield' }) === 42 &&
+        LongNightRules.residentMaxHp({ role: 'warrior', specialty: 'assassin' }) === 20);
     }
     {
       const frontier = new LastStandRealm.Realm(document.querySelector('canvas'), mageStorage);
@@ -2384,12 +2426,16 @@
         size: cornerGame.map.rows === LastStandMap.CORNER_ROWS && cliffs.size > 1500,
         corner: cr > 40 && (west ? cc < 20 : cc > 79),
         pocket: steps(side, 0) >= 9 && steps(0, 1) >= 9 && steps(-side, 0) >= 15 && steps(0, -1) >= 15,
-        cave: cornerGame.map.nests.length === 1 && rowOf(cornerGame.map.nests[0].cell) < 20 && (colOf(cornerGame.map.nests[0].cell) - cc) * side < -35,
-        spores: cornerGame.satelliteNests.length === 2 && cornerGame.satelliteNests.every(site => site.wild && site.stage === 3 && !cliffs.has(site.cell)) &&
+        cave: cornerGame.map.nests.length === 3 && !cornerGame.map.nests[0].minor && rowOf(cornerGame.map.nests[0].cell) < 20 &&
+          (colOf(cornerGame.map.nests[0].cell) - cc) * side < -35,
+        lairs: cornerGame.map.nests.slice(1).every(n => n.minor && n.footprint.length === 5 && !n.footprint.some(t => cliffs.has(t))) &&
+          cornerGame.map.nests.some(n => n.minor && rowOf(n.cell) < 20 && Math.abs(colOf(n.cell) - cc) < 12) &&
+          cornerGame.map.nests.some(n => n.minor && rowOf(n.cell) > 40 && Math.abs(colOf(n.cell) - cc) > 35),
+        spores: cornerGame.satelliteNests.length === 2 && cornerGame.satelliteNests.every(site => site.wild && site.stage === 2 && !cliffs.has(site.cell)) &&
           cornerGame.satelliteNests.some(site => rowOf(site.cell) < 20 && Math.abs(colOf(site.cell) - cc) < 12) &&
           cornerGame.satelliteNests.some(site => rowOf(site.cell) > 40 && Math.abs(colOf(site.cell) - cc) > 35),
         reachable: [...cornerGame.map.refugees, ...cornerGame.map.materials, cornerGame.mountSite].filter(Boolean).every(p => !cliffs.has(p.cell) && reach[p.cell] >= 0) &&
-          cornerGame.map.nests[0].entrances.some(p => reach[cell(p.x, p.y)] >= 0) &&
+          cornerGame.map.nests.every(n => n.entrances.some(p => reach[cell(p.x, p.y)] >= 0)) &&
           cornerGame.satelliteNests.every(site => [1, -1, COLS, -COLS].some(d => reach[site.cell + d] >= 0)),
         noIslands: (() => {
           // only cliffs count here: ruins can be cleared and the cave is a target, not a wall
@@ -2420,7 +2466,7 @@
     }
     for (const key of Object.keys(layouts[0])) check('角落地图（12 张随机图）：' + {
       size: '一百乘六十的网格里大半是悬崖', corner: '营地在南侧左角或右角', pocket: '营地背后和侧面各留八格以上的农舍空间，前方十五格内开阔',
-      cave: '唯一的魔窟在对角的北侧远角', spores: '另两个角各有一座开局即 3 阶的孢囊小巢', reachable: '难民营、古符、黑马和各巢都能从营地走到',
+      cave: '主巢在对角的北侧远角', lairs: '另两个角各有一座小型魔窟', spores: '每座小型魔窟旁有一座 2 阶孢囊巢', reachable: '难民营、古符、黑马和各巢都能从营地走到',
       noIslands: '没有走不到的陆地孤岛', irregular: '外缘悬崖线是不规则的',
       sea: '北、东两边是 L 形海岸，营地背后的西、南两边是山，镜头范围只到海岸外约十格'
     }[key], layouts.every(row => row[key]));
@@ -2434,22 +2480,38 @@
     check('悬崖不可通行也不能规划建墙', cornerGame.nav.terrain(cliffCell) && cornerGame.nav.blocked(cliffCell) &&
       !cornerGame.nav.open(center(cliffCell).x, center(cliffCell).y, 10) && cliffPlan.problem === '地块已被占用');
     {
-      const site = cornerGame.satelliteNests[0];
+      const lair = cornerGame.map.nests.find(n => n.minor), site = cornerGame.satelliteNests[0];
       cornerGame.enemies.length = 0;
       threats.updateSatellites(cornerGame, 0.05);
-      const warden = cornerGame.enemies.find(e => e.warden === site.cell);
-      check('野生孢囊小巢开局就有独眼巨人镇守', warden?.kind === 'cyclops' && distance(warden, site) < 140 && !warden.pursuer);
-      cornerGame.exploration.reveal(site);
-      Object.assign(cornerGame.player, { x: site.x + 60, y: site.y });
-      cornerGame.message = '';
-      threats.updateSatellites(cornerGame, 0.05);
-      threats.updateSatellites(cornerGame, 0.05);
-      check('国王踏入警戒区时提示，巨人追击国王，且不重复生成', site.alert && cornerGame.message.includes('独眼巨人出动') &&
-        warden.pursuer === cornerGame.player && cornerGame.enemies.filter(e => e.warden === site.cell).length === 1);
+      check('角落孢囊巢开局 2 阶，不再有独眼巨人镇守', site.stage === 2 && site.maxHp === 43 && !cornerGame.enemies.some(e => e.kind === 'cyclops'));
+      check('小型魔窟只有 80 耐久、200 警戒半径，且不参与夜袭和血月', lair.hp === 80 && threats.radius(lair) === 200 &&
+        !cornerGame.raidFronts('night').includes(lair) && !cornerGame.raidFronts('blood').includes(lair));
+      cornerGame.exploration.reveal(lair);
+      cornerGame.phaseLeft = 1000;
+      Object.assign(cornerGame.player, { x: lair.x, y: lair.y + 150 });
+      cornerGame.checkNest(lair, [cornerGame.player], 0.05);
+      const lairGuards = cornerGame.nestGuards(lair);
+      check('踏入小型魔窟警戒区出动三只守卫，法杖打不动受保护的核心', lairGuards.length === 3 && lair.alert &&
+        cornerGame.message.includes('小型魔窟') && cornerGame.coreDefended(lair));
+      for (const guard of lairGuards) guard.hp = 0;
+      cornerGame.checkNest(lair, [cornerGame.player], 0.05);
+      const lairBoss = cornerGame.nestGuards(lair).find(e => e.boss);
+      check('守卫倒下后魔窟独眼巨人作为首领现身', lairBoss?.kind === 'cyclops' && lairBoss.title === '魔窟独眼巨人' && lairBoss.hitRadius === 25);
+      lairBoss.hp = 0;
+      cornerGame.loot.length = 0;
+      cornerGame.update(0.05);
+      cornerGame.checkNest(lair, [cornerGame.player], 0.05);
+      check('击败魔窟首领后核心暴露，但不掉暮巢心核', lair.coreOpen && !cornerGame.coreDefended(lair) && !cornerGame.loot.some(p => p.kind === 'battle'));
+      cornerGame.raidTarget = lair;
+      cornerGame.dispatchRaid(true);
+      check('主巢决战不能选小型魔窟', !cornerGame.raid && cornerGame.message.includes('小型魔窟'));
+      cornerGame.destroyNest(lair);
+      check('摧毁小型魔窟掉落 8 枚魔晶', cornerGame.loot.some(p => p.kind === 'tokens' && p.amount === 8));
+      cornerGame.updateWorld(400);
+      check('小型魔窟摧毁后不会重建', lair.hp === 0 && cornerGame.map.nests[0].hp > 0);
+      cornerGame.loot.length = 0;
       cornerGame.enemies.length = 0;
       Object.assign(cornerGame.player, { x: cornerGame.camp.x, y: cornerGame.camp.y });
-      threats.updateSatellites(cornerGame, 0.05);
-      check('镇守巨人被消灭后不会再刷新', !cornerGame.enemies.some(e => e.warden === site.cell) && !site.alert);
     }
     cornerGame.day = 3;
     cornerGame.changePhase('night');

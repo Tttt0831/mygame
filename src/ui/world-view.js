@@ -870,9 +870,16 @@
     for (const n of game.map.nests) if (game.exploration.has(n) && distance(n, game.player) < 1080) {
       circle(game, n, threats.radius(n), n.hp <= 0 ? '#716a7442' : n.alert ? '#ef9475' : '#aa7787a3', n.hp > 0 ? n.alert ? '#b75d6c22' : '#b75d6c12' : null);
       add(n, p => {
-        art.cave(c, p, { destroyed: n.hp <= 0, alarm: n.alert, clock: game.clock });
-        const state = n.hp <= 0 ? '修复中' : (game.coreDefended(n) ? '核心受保护' : '核心暴露') + ' · ' + Math.ceil(n.hp);
-        caption(game, p, ['裂岩魔窟', '暮翼魔窟', '腐冠魔窟'][n.id - 1] + ' · ' + state, '#e4af9c', 96);
+        if (n.minor) {
+          // the small corner lair: the same cave drawn at about two thirds the size
+          c.save();
+          c.translate(p.x, p.y);
+          c.scale(0.62, 0.62);
+          art.cave(c, { x: 0, y: 0 }, { destroyed: n.hp <= 0, alarm: n.alert, clock: game.clock });
+          c.restore();
+        } else art.cave(c, p, { destroyed: n.hp <= 0, alarm: n.alert, clock: game.clock });
+        const state = n.hp <= 0 ? (n.minor ? '已摧毁' : '修复中') : (game.coreDefended(n) ? '核心受保护' : '核心暴露') + ' · ' + Math.ceil(n.hp);
+        caption(game, p, (n.minor ? '小型魔窟' : ['裂岩魔窟', '暮翼魔窟', '腐冠魔窟'][n.id - 1]) + ' · ' + state, '#e4af9c', n.minor ? 64 : 96);
       });
     }
     for (const nest of game.satelliteNests) if (game.exploration.has(nest) && distance(nest, game.player) < 1080) {

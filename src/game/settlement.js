@@ -4,7 +4,7 @@
   const { SIZE, COLS, center, cell, distance, overlaps } = root.LastStandMap;
   const { closest } = root.LongNightGeometry;
   const { ROLES, PROMOTION_HP, WORKSHOPS, WORKSHOP_UPGRADES, SIEGE_RANKS, upgradeFor, residentMaxHp, PLANS, BANK_SITE, FOUNDATION_WORK, PARTS, TOOL_RANGE, MAX_CAMP_LEVEL, residentRecord,
-    CAMP_UPGRADE_COSTS, WALL_BUILD_RATE, FARM_SIZE, FARM_CYCLE, FARM_UPGRADES, TOWER_RANKS } = root.LongNightRules;
+    CAMP_UPGRADE_COSTS, WALL_BUILD_RATE, FARM_SIZE, FARM_CYCLE, FARM_DELIVERY, FARM_UPGRADES, TOWER_RANKS } = root.LongNightRules;
   // There is no marked territory for the player any more. `territory` survives only as the camp's
   // internal working radius (residents "at camp", cleanup, wildlife dens, AI ranges).
   const TERRITORY = [140, 260, 340, 460, 580];
@@ -741,10 +741,10 @@
       const { seconds, gold } = FARM_CYCLE[farm.rank];
       if (farm.work >= seconds) {
         farm.work = 0;
-        // the harvest piles up through the day and is handed in at the fire after dark
+        // the harvest piles up until there is enough to be worth the walk to the fire
         person.carrying = (person.carrying || 0) + gold;
       }
-      person.activity = person.carrying ? '耕作 · 携带 ' + person.carrying + ' 金，入夜交付' : '耕作';
+      person.activity = person.carrying ? '耕作 · 携带 ' + person.carrying + ' 金，满 ' + FARM_DELIVERY + ' 金交付' : '耕作';
     }
 
     trade(person, dt) {

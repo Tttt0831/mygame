@@ -374,6 +374,7 @@
       const intruders = [this.player, ...this.residents];
       for (const nest of this.map.nests) {
         if (nest.hp <= 0) {
+          if (nest.minor) continue;  // a small lair is gone for good
           nest.repair -= dt;
           if (nest.repair <= 0) { nest.hp = nest.maxHp; nest.spawn = 1; }
           continue;

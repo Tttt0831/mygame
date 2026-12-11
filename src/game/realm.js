@@ -86,6 +86,8 @@
     resetRuntime() {
       super.resetRuntime();
       this.buildMode = null;
+      this.farmPlotPrompt = false;
+      this.farmPlotAsked = 0;
       this.sidePanel = null;
       this.inspectedResident = null;
       this.personnelRole = null;
@@ -284,7 +286,8 @@
     }
 
     raidFronts(phase, until = 0) {
-      const living = this.map.nests.filter(nest => nest.hp > 0 || (until > 0 && nest.repair <= until));
+      // the small corner lairs keep to themselves: only main caves raid the camp
+      const living = this.map.nests.filter(nest => !nest.minor && (nest.hp > 0 || (until > 0 && nest.repair <= until)));
       if (phase === 'blood' || !living.length) return living;
       return [living[(this.day - 1) % living.length]];
     }
@@ -355,7 +358,11 @@
       nest.alert = nest.reinforced = false;
       nest.coreOpen = nest.counterattack = nest.occupied = false;
       nest.firstGuardDefeated = false;
-      this.notice(this.map.nests.every(p => p.hp <= 0) ? '所有外围主巢已摧毁' : '已摧毁巢穴 ' + nest.id);
+      if (nest.minor) {
+        this.loot.push({ x: nest.x, y: nest.y, kind: 'tokens', amount: threats.MINOR_LAIR.crystals });
+        return this.notice('小型魔窟已摧毁 · 掉落 ' + threats.MINOR_LAIR.crystals + ' 枚魔晶');
+      }
+      this.notice(this.map.nests.every(p => p.hp <= 0 || p.minor) ? '所有外围主巢已摧毁' : '已摧毁巢穴 ' + nest.id);
     }
 
     recruit(site, order = null) {
@@ -731,6 +738,25 @@
       this.autoBranch();
     }
 
+    // every new farmer needs a plot: as soon as there are more farmers than farmhouses, the king is
+    // put straight into choosing a 2 x 2 plot (right-click puts it off; the next new farmer asks again)
+    promptFarmPlot() {
+      const farmers = this.residents.filter(p => p.role === 'farmer' && p.hp > 0 && p.arrived).length;
+      const short = farmers - this.farms.size;
+      if (short <= 0) {
+        if (this.farmPlotPrompt && this.buildMode === 'field') this.buildMode = null;
+        this.farmPlotPrompt = false;
+        this.farmPlotAsked = 0;
+        return;
+      }
+      if (short <= (this.farmPlotAsked || 0)) return;
+      if (this.state !== 'playing' || this.modal || this.buildMode || this.spellAiming || this.nightPostAiming) return;
+      this.farmPlotAsked = short;
+      this.farmPlotPrompt = true;
+      this.buildMode = 'field';
+      this.notice('新农民需要农舍 · 左键选 2×2 地址，右键稍后再选');
+    }
+
     autoBranch() {
       if (this.camp.level < MAX_CAMP_LEVEL) return;
       for (const key of Object.keys(SPECIALTIES)) {
@@ -814,7 +840,7 @@
     combatAim(assist, height = SHOT_HEIGHT) {
       if (assist) {
         const target = closest(this.player, this.enemies, (enemy, d) =>
-          enemy.hp > 0 && d < 455 && this.exploration.has(enemy) && this.clearShot(this.player, enemy));
+          enemy.hp > 0 && d < root.LongNightRules.STAFF_RANGE && this.exploration.has(enemy) && this.clearShot(this.player, enemy));
         if (target) return target;
       }
       if (!this.touchMode && this.pointer.used && this.worldInputAt(this.pointer.x, this.pointer.y)) {
@@ -910,7 +936,10 @@
       if (!rank) return this.openModal('magic');
       const rule = spell.ranks[rank - 1];
       if (this.spellTimers[key] > 0) return this.notice(spell.name + '冷却中');
+      const price = spell.castCost || 0;
+      if (this.tokens < price) { this.notice(spell.name + '需要 ' + price + ' 枚魔晶'); return false; }
       if (!spellbook.cast(this, key, rule, rank, at || this.combatAim(assist, 0))) return false;
+      this.tokens -= price;
       this.animate(this.player, 'cast', 0.3);
       this.spellTimers[key] = rule.recovery;
       return true;
@@ -938,6 +967,7 @@
       const king = source === this.player;
       super.shoot(source, angle, king ? 630 : speed, king ? '#b7a1ff' : color);
       const shot = this.shots[this.shots.length - 1];
+      if (king) shot.life = root.LongNightRules.STAFF_RANGE / 630;
       shot.damage = king ? this.staffDamage : 1 + (source.tier || 0);
       shot.spell = king;
       if (king && this.hasMount) shot.mounted = true;
@@ -1019,6 +1049,7 @@
 
     dispatchRaid(final = false) {
       if (this.night) return this.notice('夜间全员守营，天亮后可出征');
+      if (final && this.raidTarget?.minor) return this.notice('主巢决战只能攻打主巢，小型魔窟请用普通远征');
       const team = this.raidCandidates().filter(p => this.selected.has(p.id));
       if (final && (this.camp.level < MAX_CAMP_LEVEL || team.length < expedition.FINAL_MIN)) {
         return this.notice('主巢决战需要 4 级营地和 15 至 20 名队员');
@@ -1054,7 +1085,7 @@
 
     spawnBoss(nest, target = this.threatTarget(nest, threats.radius(nest) + 120)) {
       if (this.enemies.some(e => e.boss && e.nest === nest && e.hp > 0) || nest.bossSpawnDay === this.day) return;
-      const cfg = threats.BOSSES[(nest.id - 1) % threats.BOSSES.length];
+      const cfg = nest.minor ? threats.MINOR_LAIR.boss : threats.BOSSES[(nest.id - 1) % threats.BOSSES.length];
       const plus = threats.makeEnemy(this, threats.entry(nest, target || this.camp), cfg.kind, nest, target, cfg);
       if (plus) nest.bossSpawnDay = this.day;
       return plus;
@@ -1168,7 +1199,7 @@
       if (nest.alert && nest.firstGuardDefeated && !guards.length) {
         nest.alert = nest.counterattack = nest.reinforced = false;
         nest.coreOpen = true;
-        this.notice('巢穴 ' + nest.id + ' 的核心已暴露，攻城车可以破坏巢体');
+        this.notice((nest.minor ? '小型魔窟' : '巢穴 ' + nest.id) + ' 的核心已暴露，攻城车可以破坏巢体');
       }
       if (entry && (!nest.occupied || !nest.alert) && !nest.coreOpen) {
         const boss = nest.firstGuardDefeated && guards.find(enemy => enemy.boss);
@@ -1176,8 +1207,8 @@
           nest.alert = true;
           boss.pursuer = entry;
         } else {
-          this.wakeNest(nest, entry, 4);
-          if (nest.alert && entry === this.player) this.notice('踏入主巢警戒区，外围守卫出动');
+          this.wakeNest(nest, entry, nest.minor ? threats.MINOR_LAIR.guards : 4);
+          if (nest.alert && entry === this.player) this.notice(nest.minor ? '踏入小型魔窟警戒区，守卫出动' : '踏入主巢警戒区，外围守卫出动');
         }
       } else if (!entry && !guards.some(e => this.inPursuit(nest, e.pursuer))) {
         nest.alert = nest.counterattack = nest.reinforced = false;
@@ -1190,7 +1221,7 @@
       nest.age = (nest.age || 0) + dt;
       nest.spreadWait = Math.max(0, (nest.spreadWait || 0) - dt);
       const rank = threats.tier(this.day);
-      const max = threats.NEST_HEALTH + 32 * rank;
+      const max = nest.minor ? threats.MINOR_LAIR.hp + threats.MINOR_LAIR.growth * rank : threats.NEST_HEALTH + 32 * rank;
       if (nest.maxHp < max) { nest.hp += max - nest.maxHp; nest.maxHp = max; }
       threats.healNest(nest, dt, 1);
       if (!expedition.active(this, nest)) this.checkNestIntruders(nest, intruders, dt);
@@ -1233,8 +1264,8 @@
       if (!fronts.length) return;
       if (!wave.left) {
         if ((wave.wait -= dt) > 0) return;
-        // doubled on 2026-12-11: two waves of 50 or so over the 100-second blood moon
-        wave.left = 2 * (25 + Math.min(5, Math.max(0, Math.floor(this.day / root.LongNightRules.BLOOD_CYCLE) - 1)));
+        // 30 a wave at the first blood moon, 10 more a wave every blood moon after
+        wave.left = root.LongNightRules.bloodWaveSize(this.day);
         for (const nest of fronts) if (this.day >= 4) threats.spread(this, nest);
       }
       const roles = this.assaultRoster();
@@ -1249,7 +1280,7 @@
         wave.left--;
         wave.sent++;
       }
-      wave.wait = 50;
+      wave.wait = root.LongNightRules.BLOOD_WAVE.interval;
     }
 
     hitEnemy(enemy, damage, source, interrupt = true, kind = null) {
@@ -1599,8 +1630,8 @@
         if (person.hp < residentMaxHp(person)) return;
         person.huntReturning = false;
       }
-      // farmers keep their harvest until nightfall and hand it in at the fire
-      if (person.carrying && person.role !== 'archer' && person.role !== 'farmer') {
+      // farmers carry the harvest to the fire once enough has piled up (and at nightfall)
+      if (person.carrying && person.role !== 'archer' && (person.role !== 'farmer' || person.carrying >= root.LongNightRules.FARM_DELIVERY)) {
         person.activity = '运送金币';
         if (distance(person, this.camp) > 56) return this.travel(person, this.camp, 120, dt);
         return this.deliverGold(person);
@@ -1814,8 +1845,9 @@
         if (leader) {
           this.raid.reinforcementsCalled = true;
           target.coreOpen = false;
-          const giant = this.day >= threats.CYCLOPS.raidDay && threats.spawnCyclops(this, target, leader);
-          this.wakeNest(target, leader, Math.round(5 * this.enemyPressure), true);
+          // a small lair's cyclops is its boss, so it sends no extra giant and fewer guards
+          const giant = !target.minor && this.day >= threats.CYCLOPS.raidDay && threats.spawnCyclops(this, target, leader);
+          this.wakeNest(target, leader, Math.round((target.minor ? threats.MINOR_LAIR.expeditionGuards : 5) * this.enemyPressure), true);
           target.reinforced = true;
           if (giant) this.notice('主巢派出独眼巨人迎战远征队');
         }
@@ -1931,6 +1963,7 @@
       this.autoStaff();
       this.syncRoleTiers();
       this.autoBranch();
+      this.promptFarmPlot();
       if (this.inspectedResident && !this.residents.includes(this.inspectedResident)) this.inspectedResident = null;
       for (const person of this.residents) {
         if (person.wardTime > 0) person.wardTime -= dt;
@@ -1947,7 +1980,7 @@
       }
       this.updateShots(dt);
       for (const e of this.enemies) {
-        if (e.boss && e.hp <= 0 && !this.parts.battle && !this.loot.some(p => p.kind === 'battle')) {
+        if (e.boss && !e.nest?.minor && e.hp <= 0 && !this.parts.battle && !this.loot.some(p => p.kind === 'battle')) {
           this.bossWins++;
           if (this.bossWins >= BOSS_DROP_LIMIT || Math.random() < 0.48) this.loot.push({ x: e.x, y: e.y, kind: 'battle', amount: 1 });
           else this.notice(PARTS.battle + '未掉落 · 保底 ' + this.bossWins + '/' + BOSS_DROP_LIMIT);
@@ -1959,7 +1992,7 @@
       this.collectLoot(dt);
       if (this.camp.hp <= 0) this.fail('主营地被摧毁');
       else if (this.player.hp <= 0) this.respawn();
-      else if (this.nearCamp) this.player.hp = Math.min(this.player.maxHp, this.player.hp + CAMP_HEAL_PER_SECOND * dt);
+      else if (this.nearCamp && !(this.player.healBlock > this.clock)) this.player.hp = Math.min(this.player.maxHp, this.player.hp + CAMP_HEAL_PER_SECOND * dt);
       if (this.saveDue && this.state === 'playing') { this.saveDue = false; this.saveCheckpoint(); }
     }
 

@@ -52,7 +52,7 @@
 
   function saveCheckpoint(game) {
     if (!game.storage || game.tutorial) return false;
-    const actor = ({ route, motion, hurtUntil, workMotionAt, farmSearchAt, activity, huntTarget, huntPatrol,
+    const actor = ({ route, motion, hurtUntil, healBlock, workMotionAt, farmSearchAt, activity, huntTarget, huntPatrol,
       huntCheckAt, huntNav, huntStuck, skippedPrey, skipPreyUntil, ...rest }) => rest;
     const { altar, ...map } = game.map;
     const save = {

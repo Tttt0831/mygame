@@ -3,10 +3,10 @@
 
   const { cell, center, distance } = root.LastStandMap;
   const { angleTo, closest } = root.LongNightGeometry;
-  const { SPELLS, residentMaxHp } = root.LongNightRules;
+  const { SPELLS, STAFF_RANGE, residentMaxHp } = root.LongNightRules;
 
   function aim(game, at) {
-    const angle = angleTo(game.player, at), range = Math.min(290, distance(game.player, at));
+    const angle = angleTo(game.player, at), range = Math.min(STAFF_RANGE, distance(game.player, at));
     return { x: game.player.x + Math.cos(angle) * range, y: game.player.y + Math.sin(angle) * range };
   }
 

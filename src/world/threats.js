@@ -24,11 +24,15 @@
     { kind: 'priest', name: '腐冠祭司', health: 51, speed: 60, damage: 2 }
   ];
   const NEST_HEALTH = 160;
+  // a small lair in each side corner of the corner map: guards, then a cyclops boss, then the core is
+  // open. It never raids the camp, never spreads spores and is not rebuilt once destroyed (2026-12-11)
+  const MINOR_LAIR = { hp: 80, growth: 16, radius: 200, guards: 3, expeditionGuards: 3, crystals: 8,
+    boss: { kind: 'cyclops', name: '魔窟独眼巨人', health: 52, speed: 42, damage: 4, hitRadius: 25 } };
   const SATELLITE_HEALTH = 28;
   const NEST_HEAL_DELAY = 12;
   const BREAKER = { reach: 31, strikeRadius: 22, strikeWindup: 0.68, recovery: 1.55, wallWindup: 1.45 };
   const SCOUT = { leap: 60, windup: 0.38, dodgeRecovery: 4.2 };
-  const CYCLOPS = { raidDay: 6, bloodDay: 10, firstBloodDelay: 26, bloodHp: 48, bloodDamage: 4, windup: 1.65, radius: 42, recovery: 2.8 };
+  const CYCLOPS = { raidDay: 6, bloodDay: 10, firstBloodDelay: 26, bloodHp: 48, bloodDamage: 4, healBlock: 6, windup: 1.65, radius: 42, recovery: 2.8 };
   const REFUGEE_THREAT_DAY = 7;
   const WANDERER = { dawnDelay: 25, sight: 150, leash: 215 };
   const wandererRetry = new WeakMap();
@@ -52,7 +56,7 @@
     }
   }
 
-  // Corner map: the main cave holds the far corner, wild spore nests the two side corners.
+  // Corner map: the main cave holds the far corner, a small lair (with a spore nest beside it) each side corner.
   function edgeNests(map) {
     map.nestCells.clear();
     const plan = map.layout === 'corner' ? map.cornerPlan : null;
@@ -61,31 +65,33 @@
     for (const tile of map.cornerSatellites) {
       for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) map.ruins.delete(tile + dy * COLS + dx);
     }
-    const positions = plan ? [xy(plan.cave)] : [[8, Math.floor(map.rows / 3)], [66, 7], [91, map.rows - 13]];
+    const positions = plan ? [xy(plan.cave), ...(plan.lairs || []).map(xy)] : [[8, Math.floor(map.rows / 3)], [66, 7], [91, map.rows - 13]];
     map.nests = positions.map(([x, y], i) => {
+      const minor = !!plan && i > 0, size = minor ? 1 : 3, door = minor ? 2 : 3;
       const tile = index(x, y), footprint = [];
       for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
-        if (Math.abs(dx) + Math.abs(dy) > 3) continue;
+        if (Math.abs(dx) + Math.abs(dy) > size) continue;
         footprint.push(index(x + dx, y + dy));
       }
-      const entrances = [[-3, 0], [3, 0], [0, -3], [0, 3]].map(([dx, dy]) => center(index(x + dx, y + dy)));
+      const entrances = [[-door, 0], [door, 0], [0, -door], [0, door]].map(([dx, dy]) => center(index(x + dx, y + dy)));
       for (const id of footprint) { map.nestCells.add(id); map.ruins.delete(id); }
       for (const entrance of entrances) map.ruins.delete(cell(entrance.x, entrance.y));
-      return { ...center(tile), cell: tile, id: i + 1, footprint, entrances, maxHp: NEST_HEALTH, hp: NEST_HEALTH,
-        age: 0, repair: 0, spawn: 4 + 2 * i, dispatchDay: 0, reinforcementAt: 0 };
+      const hp = minor ? MINOR_LAIR.hp : NEST_HEALTH;
+      return { ...center(tile), cell: tile, id: i + 1, footprint, entrances, maxHp: hp, hp,
+        age: 0, repair: 0, spawn: 4 + 2 * i, dispatchDay: 0, reinforcementAt: 0, ...(minor ? { minor: true } : {}) };
     });
   }
 
-  // The wild corner nests are full-grown (stage 3) from the first day, each held by a cyclops warden.
+  // The spore nest beside each small lair starts at stage 2 and stays there.
   function cornerSatellites(map) {
-    const hp = SATELLITE_STAGES[2].hp;
+    const hp = SATELLITE_STAGES[1].hp;
     return (map.cornerSatellites || []).map(tile => ({ ...center(tile), cell: tile, hp, maxHp: hp,
-      age: 0, stage: 3, rosterIndex: 0, spawn: 6, originNest: 0, wild: true }));
+      age: 0, stage: 2, rosterIndex: 0, spawn: 6, originNest: 0, wild: true }));
   }
 
-  // Spread nests grow with age.
+  // Spread nests grow with age; the wild corner ones keep the stage they were made with.
   function satelliteStage(game, site) {
-    if (site.wild) return 3;
+    if (site.wild) return site.stage || 3;
     return site.age >= SATELLITE_STAGES[2].age ? 3 : site.age >= SATELLITE_STAGES[1].age ? 2 : 1;
   }
 
@@ -100,7 +106,7 @@
     return regular + (phase === 'blood' ? 0.15 : 0);
   }
 
-  function radius(nest) { return Math.round(Math.min(435, 226 + (nest.age || 0) * 0.082)); }
+  function radius(nest) { return nest.minor ? MINOR_LAIR.radius : Math.round(Math.min(435, 226 + (nest.age || 0) * 0.082)); }
   function satelliteRadius(nest) { return SATELLITE_STAGES[(nest.stage || 1) - 1].radius; }
 
   function monsterName(enemy) {
@@ -182,7 +188,9 @@
     for (const unit of [game.player, game.camp, ...game.residents, game.siegeCart, game.elemental]) {
       if (!(unit?.hp > 0) || unit.invuln > 0 || distance(impact, unit) > impact.size || !game.clearShot(enemy, unit)) continue;
       game.hurt(unit, enemy.strength);
-      if (unit === game.player) unit.invuln = 0.75;
+      // 2026-12-11: a blow stops the king's healing at the fire for 6 s (longer than the gap between
+      // blows), so three blows of 4 put the 10-hp king down even beside the camp
+      if (unit === game.player) { unit.invuln = 0.75; unit.healBlock = game.clock + CYCLOPS.healBlock; }
     }
     const wall = game.walls.get(impact.wall);
     if (wall) {
@@ -420,7 +428,6 @@
       healNest(site, dt, 0.25);
       site.spawn -= dt;
       const intruder = game.threatTarget(site, rule.radius);
-      if (site.wild && !site.wardenSpawned) spawnWarden(game, site);
       // the alert zone: whoever steps in wakes the nest and its warden
       const warden = game.enemies.find(e => e.warden === site.cell && e.hp > 0);
       if (warden) warden.pursuer = intruder || (warden.pursuer?.hp > 0 && distance(site, warden.pursuer) < rule.radius + 60 ? warden.pursuer : null);
@@ -443,20 +450,6 @@
         }
         site.spawn = game.night ? 34 / game.enemyPressure : 38;
       }
-    }
-  }
-
-  function spawnWarden(game, site) {
-    for (const [dx, dy] of [[0, 1], [1, 0], [-1, 0], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
-      const point = center(site.cell + dy * 2 * COLS + dx * 2);
-      if (!game.nav.open(point.x, point.y, 12)) continue;
-      const enemy = makeEnemy(game, point, 'cyclops');
-      if (!enemy) return;
-      const grown = bloodGrowth(game), hp = Math.round(MONSTERS.cyclops.health * grown.hp);
-      Object.assign(enemy, { hp, maxHp: hp, strength: Math.round(MONSTERS.cyclops.damage * grown.damage), heavy: true, hitRadius: 25,
-        crystalDrop: 4, warden: site.cell, satelliteRange: SATELLITE_STAGES[2].radius });
-      site.wardenSpawned = true;
-      return;
     }
   }
 
@@ -591,6 +584,6 @@
   }
 
   root.LastStandThreats = { MONSTERS, BOSSES, BREAKER, SCOUT, CYCLOPS, spawnCyclops, windUpCyclops, tryCyclopsStrike, tryBreakerStrike, dodgeMelee, tryAshThrow, shieldedArrow,
-    NEST_HEALTH, SATELLITE_HEALTH, GRUNT_KIT, NEST_HEAL_DELAY, bloodGrowth, damageNest, healNest, edgeNests, cornerSatellites, tier, pressure, radius, satelliteRadius, monsterName, entry, makeEnemy,
+    NEST_HEALTH, MINOR_LAIR, SATELLITE_HEALTH, GRUNT_KIT, NEST_HEAL_DELAY, bloodGrowth, damageNest, healNest, edgeNests, cornerSatellites, tier, pressure, radius, satelliteRadius, monsterName, entry, makeEnemy,
     spawnWanderer, refugeePeril, spread, updateCarriers, updateSatellites, settleSatelliteHit, hitSatellite, SATELLITE_STAGES, updateAbility };
 })(globalThis);

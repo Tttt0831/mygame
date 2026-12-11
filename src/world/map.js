@@ -27,7 +27,9 @@
   // `span` is the column range the camera and map show: the sea past it is never scrolled to.
   // Coordinates below are for a south-west camp; half the maps are mirrored.
   const CORNER_ROWS = 60;
-  const CORNER = { camp: [12, 46], cave: [57, 11], spores: [[11, 11], [57, 49]], relics: [[14, 23], [35, 28], [52, 37]] };
+  // the two side corners each hold a small lair with a stage-2 spore nest on its inland side (2026-12-11)
+  const CORNER = { camp: [12, 46], cave: [57, 11], lairs: [[11, 11], [57, 49]], spores: [[15, 15], [53, 45]],
+    relics: [[14, 23], [35, 28], [52, 37]] };
 
   function blob(set, cx, cy, r) {
     for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++) for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
@@ -53,7 +55,7 @@
       else if (x < left || y > bottom) cliffs.add(i);
     }
     const far = (x, y, spots, gap) => spots.every(([sx, sy]) => Math.hypot(x - sx, y - sy) >= gap);
-    const keep = [CORNER.camp, CORNER.cave, ...CORNER.spores];
+    const keep = [CORNER.camp, CORNER.cave, ...CORNER.lairs, ...CORNER.spores];
     // bays cutting in from the northern and eastern coast
     for (let n = 0, made = 0; n < 40 && made < 3; n++) {
       const north = Math.random() < 0.5;
@@ -92,6 +94,7 @@
       const { cliffs, sea } = cornerTerrain(rows);
       const camp = CORNER.camp;
       const cave = landSpot(cliffs, ...CORNER.cave, 3);
+      const lairs = CORNER.lairs.map(([x, y]) => landSpot(cliffs, x, y, 2));
       const spores = CORNER.spores.map(([x, y]) => landSpot(cliffs, x, y, 1));
       const relics = CORNER.relics.map(([x, y]) => landSpot(cliffs, x, y, 1));
       // flood from the camp; land it cannot reach becomes mountain, or sea where it touches the sea
@@ -101,7 +104,7 @@
         const i = queue.pop();
         for (const j of neighbors[i]) if (j < reach.length && !reach[j] && !cliffs.has(j)) { reach[j] = 1; queue.push(j); }
       }
-      const targets = [[cave[0], cave[1] + 3], ...spores, ...relics];
+      const targets = [[cave[0], cave[1] + 3], ...lairs.map(([x, y]) => [x, y + 2]), ...spores, ...relics];
       if (attempt < 12 && targets.some(([x, y]) => !reach[index(x, y)])) continue;
       for (let i = 0; i < reach.length; i++) {
         if (reach[i] || cliffs.has(i)) continue;
@@ -115,7 +118,7 @@
       let last = 0;
       for (let i = 0; i < reach.length; i++) if (reach[i]) last = Math.max(last, i % COLS);
       const end = Math.min(COLS, last + 11);
-      return { cliffs: mirror(cliffs), sea: mirror(sea), camp: at(camp), cave: at(cave), spores: spores.map(at), relics: relics.map(at),
+      return { cliffs: mirror(cliffs), sea: mirror(sea), camp: at(camp), cave: at(cave), lairs: lairs.map(at), spores: spores.map(at), relics: relics.map(at),
         span: flip ? [COLS - end, COLS] : [0, end], facing: flip ? -Math.PI * 3 / 4 : -Math.PI / 4 };
     }
   }
@@ -140,7 +143,7 @@
     }
     return {
       rows, occupied, ruins, nestCells: new Set(), nests: [], refugees: [], altar: null,
-      ...(corner ? { layout: 'corner', cliffs: corner.cliffs, sea: corner.sea, span: corner.span, facing: corner.facing, cornerPlan: { cave: corner.cave, spores: corner.spores } } : {}),
+      ...(corner ? { layout: 'corner', cliffs: corner.cliffs, sea: corner.sea, span: corner.span, facing: corner.facing, cornerPlan: { cave: corner.cave, lairs: corner.lairs, spores: corner.spores } } : {}),
       camp: { ...center(campCell), cell: campCell },
       materials: [{ ...center(relicCell), cell: relicCell, taken: false }]
     };

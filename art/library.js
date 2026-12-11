@@ -119,6 +119,12 @@
           art.cave(c, { x: 0, y: 0 }, { ...variant, clock: time });
           c.restore();
         }]),
+      // the small corner lair uses the same cave at 0.62 of the main cave's size, as in the game
+      ['小型魔窟', (c, time) => {
+        c.save(); c.translate(80, 82); c.scale(0.67 * 0.62, 0.67 * 0.62);
+        art.cave(c, { x: 0, y: 0 }, { clock: time });
+        c.restore();
+      }],
       ...[['就绪祭坛', 'ready'], ['召龙祭坛', 'summoning']].map(([label, state]) =>
         [label, (c, time) => {
           art.camp(c, { x: 80, y: 96 }, time, 3);

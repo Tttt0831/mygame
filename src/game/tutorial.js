@@ -2,7 +2,7 @@
   'use strict';
 
   const { distance } = root.LastStandMap;
-  const { HOURS, RIDING, MERCHANT_WORKERS } = root.LongNightRules;
+  const { HOURS, RIDING, MERCHANT_WORKERS, CRYSTAL_PICKUP_RADIUS, STAFF_AWAKEN_COST } = root.LongNightRules;
 
   function addResidents(game, ...roles) {
     for (const role of roles) {
@@ -55,7 +55,7 @@
       hint(game) {
         if (!game.camp.level) return ['在篝火旁按 R 或点「升级营地」，花 14 金升到一级。', '金币来自狩猎、清理树石和农舍。升级会解锁新建筑。'];
         if (!game.workshops.has('farmer')) return ['按 B 打开营地面板，在「工坊」页点农具棚，它会在固定位置开工。', '建筑工人会执行施工，接着在农具棚买一把锄头。'];
-        return ['在「施工」页选「农舍」，左键点空地放下 2×2 的农舍，建筑工人会去搭建。', '农民白天耕作，入夜回营时交钱。靠近农舍可花金币升阶。'];
+        return ['在「施工」页选「农舍」，左键点空地放下 2×2 的农舍，建筑工人会去搭建。', '新农民转职时会自动进入农舍选址。农民攒满 10 金就回营交钱，靠近农舍可花金币升阶。'];
       }
     },
     {
@@ -109,7 +109,20 @@
     },
     {
       title: '魔晶、法杖与法术',
-      setup(game) { game.parts.explore = true; game.tokens = 30; },
+      setup(game, lesson) {
+        game.parts.explore = true;
+        const site = game.chooseSite(CRYSTAL_PICKUP_RADIUS + 64, 220, game.map.facing ?? null);
+        if (!site) { game.tokens = 30; return; }
+        const crystals = { ...site, kind: 'tokens', amount: 30 };
+        lesson.crystals = crystals;
+        game.loot.push(crystals);
+        reveal(game, crystals);
+      },
+      guide(game, lesson) {
+        if (!lesson.crystals || game.loot.includes(lesson.crystals)) return;
+        if (game.tracked === lesson.crystals) game.tracked = game.camp;
+        lesson.crystals = null;
+      },
       progress(game, lesson) {
         lesson.quickShot ||= game.shots.some(shot => shot.source === game.player);
         lesson.lightning ||= game.spellTimers.KeyQ > 0;
@@ -117,12 +130,13 @@
         return lesson.quickShot && lesson.lightning && lesson.whirlwind;
       },
       hint(game, lesson) {
-        if (!game.staffAwake) return ['在篝火旁点底栏「法术」，花 6 魔晶唤醒法杖。', '法杖唤醒前国王不能攻击，正式战役开局也要先攒魔晶唤醒。'];
+        if (lesson.crystals) return ['跟随金色标记，走近地上的紫色魔晶。', '靠近就会自动收取，魔晶余额显示在屏幕上方。'];
+        if (!game.staffAwake) return [`回到篝火旁点底栏「法术」，花 ${STAFF_AWAKEN_COST} 魔晶唤醒法杖。`, '正式战役也可以拾取怪物掉落的魔晶。'];
         if (!lesson.quickShot) return ['按下左键、空格或触屏攻击按钮即可发射，按住可连射。', '空格和触屏按钮会辅助瞄准附近怪物。'];
         if (!game.learnedSpells.KeyQ || !game.learnedSpells.KeyE) {
           return ['回篝火旁打开「法术」，用魔晶学习落雷和旋风。', '正式战役也可在三级营地用魔晶建修道院，培养牧师。'];
         }
-        return ['瞄准已探索的空地，分别按 Q 落雷、E 旋风或点底栏按钮。', '旋风能聚怪。白昼在篝火旁可为 Q、E 换上已学法术。'];
+        return ['瞄准已探索的空地，分别按 Q 落雷、E 旋风或点底栏按钮。', '每次施放消耗 2 枚魔晶。旋风能聚怪，白昼在篝火旁可为 Q、E 换上已学法术。'];
       }
     },
     {
@@ -202,7 +216,7 @@
       game.setPanel(null);
       lesson.finish?.(game);
     }
-    if (lesson.guide) lesson.guide(game);
+    lesson.guide?.(game, training);
   }
 
   root.LongNightTutorial = { lessons, start, update };
