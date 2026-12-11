@@ -105,7 +105,11 @@
     check('工坊栏点一下就在固定位置建好木匠棚', game.workshops.get('builder')?.cell === game.layoutTile('builder') && game.coins === startingGold - 10);
     game.setPanel(null);
     put(center(archerTile));
+    // a refugee camp generated right beside the workshop would take the F key first
+    const allCamps = game.map.refugees;
+    game.map.refugees = allCamps.filter(site => distance(site, center(archerTile)) >= 120);
     game.keyDown('KeyF');
+    game.map.refugees = allCamps;
     check('靠近工坊可按 F 打开人员面板', game.modal === 'personnel' && game.personnelRole === 'archer');
     LastStandRealmView.buttons(game).find(b => b.title === '购置猎弓').run();
     game.modal = null;
@@ -426,6 +430,20 @@
     multi.showSaveSlots();
     multi.selectSaveSlot(1);
     check('退出教学可继续原槽位', multi.state === 'playing' && multi.coins === 81 && !multi.tutorial);
+    {
+      const lesson = new LastStandRealm.Realm(document.createElement('canvas'));
+      const tip = () => LongNightTutorial.lessons[lesson.tutorial.step].hint(lesson, lesson.tutorial)[0];
+      LongNightTutorial.start(lesson, 6);
+      lesson.attackStaff(true);
+      check('法术课先教唤醒法杖，唤醒前不能攻击', /唤醒法杖/.test(tip()) && !lesson.shots.length);
+      LongNightTutorial.start(lesson, 7);
+      check('升阶课预建猎弓工坊并备足升级费，提示走「升阶」页', lesson.workshops.has('archer') &&
+        !lesson.inspectWorkshopUpgrade('archerUpgrade').problem && /升级猎弓工坊/.test(tip()));
+      lesson.planWorkshopUpgrade('archerUpgrade');
+      for (let frame = 0; frame < 800 && !lesson.roleUpgraded('archer'); frame++) lesson.update(0.05);
+      check('升级猎弓工坊后全体弓箭手升阶，提示转到远征', lesson.roleUpgraded('archer') &&
+        lesson.residents.filter(p => p.role === 'archer').every(p => p.tier === 1) && /远征/.test(tip()) && !lesson.tutorial.done);
+    }
 
     const threatGame = new LastStandRealm.Realm(document.createElement('canvas'));
     threatGame.restart();
@@ -624,9 +642,11 @@
     threatGame.enemies.length = 0;
     threatGame.changePhase('day');
     threatGame.checkNest(firstNest, [], 0);
-    // stand on the inland side of the cave; on the coast side the shot would start out at sea
-    const inland = firstNest.x < threatGame.camp.x ? 1 : -1, toNest = inland > 0 ? Math.PI : 0;
-    Object.assign(threatGame.player, { x: firstNest.x + 445 * inland, y: firstNest.y });
+    // stand on the side of the cave that faces the camp; the far side may be sea or cliff
+    const awayFromNest = Math.atan2(threatGame.camp.y - firstNest.y, threatGame.camp.x - firstNest.x);
+    const toNest = awayFromNest + Math.PI;
+    const fromNest = reach => ({ x: firstNest.x + Math.cos(awayFromNest) * reach, y: firstNest.y + Math.sin(awayFromNest) * reach });
+    Object.assign(threatGame.player, fromNest(445));
     const originalHealth = firstNest.hp;
     threatGame.shoot(threatGame.player, toNest, 630, '');
     check('国王未唤醒的法杖普攻伤害为一点', threatGame.shots[0].damage === 1);
@@ -675,7 +695,7 @@
     threatGame.updateWorld(firstNest.repair);
     check('主巢重建后恢复核心防护', firstNest.hp === originalHealth && threatGame.coreDefended(firstNest));
     threatGame.enemies.length = 0;
-    Object.assign(threatGame.player, { x: firstNest.x + 185 * inland, y: firstNest.y });
+    Object.assign(threatGame.player, fromNest(185));
     threatGame.checkNest(firstNest, [threatGame.player], 0);
     check('踏进主巢警戒区后两只守卫变为四只', threatGame.nestGuards(firstNest).length === 4);
     threatGame.enemies.pop();

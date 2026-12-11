@@ -1,14 +1,11 @@
 # Codex 进度
 
-## 当前 · 2026-12-09 14:58（北京时间）
+## 当前 · 2026-12-11 16:53（北京时间）
 
-- 公开 Sites 第 13 版已发布。封面飞龙现在按 `src/ui/title-scene.js` 的轨迹朝左飞过月亮。已检查轨迹与实际画面，402 项浏览器回归通过。发布源码提交为 `401d53d915312defdc77491bc1534a4852d5e898`。
-
-- 后期难民营遭遇已完成。第 7 日起，荒原掠食者巡逻外围难民营，孢囊兽优先分段靠近难民营。地图和帐篷显示警报，修道院绕开危险营地。
-- 已落盘 `src/world/threats.js`、`src/game/{realm,recruitment,simulation}.js`、`src/ui/{view,world-view}.js`、`art/sprites/{wanderer,creatures}.js`、`art/library.js`、`index.html`、`art/index.html`、`GAME_DESIGN.md` 和 `tests/realm.html`。
-- Edge 回归连续三次通过 402 项。另抽查了 24 张随机地图的巡逻及孢囊扩张，并检查了新图鉴条目与预览。
-- 公开 Sites 第 12 版已发布，沿用 [公开试玩地址](https://the-long-night-home.tanghaiqian0831.chatgpt.site/)。此版本包含难民营遭遇、最新角色和场景美术、像素图鉴。部署源码提交为 `0248db6371f2d9251bc2867481ae987401a7f497`，已验证游戏、图鉴、掠食者素材和留言接口路由，沿用原留言数据库。
+- 公开 Sites 第 14 版已发布，沿用 [公开试玩地址](https://the-long-night-home.tanghaiqian0831.chatgpt.site/) 和原留言数据库。已同步 Claude Code 的 `907b77a` 游戏改动，本地发布快照为 `6e4b216`，Sites 源码提交为 `e08488108e14746b001e90b0c7386843a37885a5`。
+- 已上线角落营地与海崖沙滩、新昼夜和血月规则、建造操作、工坊升阶与分支名额、攻城车改装、夜蝠、巡夜怪新机制与图鉴、可配置的修道院护卫。第 13 版的封面飞龙朝向修复随本次继续上线。
+- 本地 Edge 回归最终连续两轮各通过 468 项。游戏启动页和图鉴已检查，Worker 打包通过。此次发布在独立 Sites 检出中同步了 16 个 `src/` 和 `art/` 文件，本项目未额外修改游戏代码。
 
 ## 下一次接手时
 
-- 对照 Claude Code 的进度页和实际文件确认本地美术改动，再决定验证或发布范围。
+- 等待用户试玩反馈，后续需求接手前对照 Claude Code 的进度页与最新提交。

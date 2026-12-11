@@ -54,8 +54,8 @@
       progress: game => game.camp.level >= 1 && [...game.farms.values()].some(farm => farm.buildLeft === 0),
       hint(game) {
         if (!game.camp.level) return ['在篝火旁按 R 或点「升级营地」，花 14 金升到一级。', '金币来自狩猎、清理树石和农舍。升级会解锁新建筑。'];
-        if (!game.workshops.has('farmer')) return ['从「营地 → 工坊」选择农具棚，再确认选址。', '建筑工人会执行施工，接着在农具棚买一把锄头。'];
-        return ['在「营地 → 施工」选「农舍」，在地上框出 2×2 的地块，农民会去搭建。', '农民白天耕作，入夜回营时交钱。靠近农舍可花金币升阶。'];
+        if (!game.workshops.has('farmer')) return ['按 B 打开营地面板，在「工坊」页点农具棚，它会在固定位置开工。', '建筑工人会执行施工，接着在农具棚买一把锄头。'];
+        return ['在「施工」页选「农舍」，左键点空地放下 2×2 的农舍，建筑工人会去搭建。', '农民白天耕作，入夜回营时交钱。靠近农舍可花金币升阶。'];
       }
     },
     {
@@ -117,25 +117,33 @@
         return lesson.quickShot && lesson.lightning && lesson.whirlwind;
       },
       hint(game, lesson) {
+        if (!game.staffAwake) return ['在篝火旁点底栏「法术」，花 6 魔晶唤醒法杖。', '法杖唤醒前国王不能攻击，正式战役开局也要先攒魔晶唤醒。'];
         if (!lesson.quickShot) return ['按下左键、空格或触屏攻击按钮即可发射，按住可连射。', '空格和触屏按钮会辅助瞄准附近怪物。'];
-        if (!game.staffAwake || !game.learnedSpells.KeyQ || !game.learnedSpells.KeyE) {
-          return ['在篝火旁点底栏「法术」，用魔晶唤醒法杖并学习两项法术。', '正式战役也可在三级营地用魔晶建修道院，培养牧师。'];
+        if (!game.learnedSpells.KeyQ || !game.learnedSpells.KeyE) {
+          return ['回篝火旁打开「法术」，用魔晶学习落雷和旋风。', '正式战役也可在三级营地用魔晶建修道院，培养牧师。'];
         }
         return ['瞄准已探索的空地，分别按 Q 落雷、E 旋风或点底栏按钮。', '旋风能聚怪。白昼在篝火旁可为 Q、E 换上已学法术。'];
       }
     },
     {
-      title: '兵种升阶与远征',
+      title: '建筑升级与远征',
       setup(game) {
         game.camp.level = 2;
-        addResidents(game, 'archer', 'warrior');
+        game.selectWorkshop('archer');
+        game.coins = 130;
+        addResidents(game, 'builder', 'archer', 'archer', 'warrior');
         const nest = game.map.nests[0];
         if (nest) reveal(game, nest);
       },
-      progress: game => !!game.raid,
-      hint: game => game.residents.some(p => p.role === 'archer' && p.tier)
-        ? ['按 T 或点「远征」，选已发现的魔窟与一名战士、一名弓箭手。', '派出普通远征。正式战役的四级主巢决战需要 15–20 人及攻城车。']
-        : ['接近弓箭手，看见头顶报价时按 F 或点击互动按钮升阶。', '随后打开远征面板，练习派队攻打已发现的魔窟。']
+      progress: game => !!game.raid && game.roleUpgraded('archer'),
+      hint(game) {
+        if (!game.roleUpgraded('archer')) {
+          return [...game.plans.values()].some(plan => plan.kind === 'archerUpgrade')
+            ? ['建筑师正在猎弓工坊原址施工，完工后全体弓箭手升为高级。', '之后新转职的弓箭手也直接是高级。']
+            : ['按 B 打开营地面板，按 Tab 翻到「升阶」页，选「升级猎弓工坊」。', '升级一次建筑，这一职业全员升阶。木匠棚、兵营和修道院同理。'];
+        }
+        return ['按 T 或点「远征」，选已发现的魔窟与一名战士、一名弓箭手。', '派出普通远征。正式战役的四级主巢决战需要 15–20 人及攻城车。'];
+      }
     },
     {
       title: '富商与银行',
