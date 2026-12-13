@@ -1,6 +1,9 @@
 # Codex 进度
 
-## 当前 · 2026-12-11 22:17（北京时间）
+## 当前 · 2026-12-13 22:50（北京时间）
+
+- 已将 Claude Code 的游戏提交 `ac02c16`（发布快照 `a4d192c`，已从 GitHub 确认）发布到[原公开试玩站第 20 版](https://the-long-night-home.tanghaiqian0831.chatgpt.site/)。Sites 源码提交 `862a8f4d66eb4781418364ae9ee27b492e45f31b`，沿用原留言数据库。
+- 本次同步 15 个站点文件，包括 `src/ui/campaign-map.js` 和 `index.html`。上线十章主线、征途地图、新操作、战斗特效、攻城车和招募调整。Edge 两轮各通过 548 项，实际键盘验证从主菜单进入征途地图和第一章。Worker 启动页、地图脚本、图鉴和留言路由检查通过。README 已同步公开版本与章节说明。
 
 - 已将合并提交 `ac3d210`（本地发布快照 `570736a`）同步到[原公开试玩站第 19 版](https://the-long-night-home.tanghaiqian0831.chatgpt.site/)。Sites 源码提交为 `5869c51a2071658b0198d3a6fc2bb356e2949d88`，沿用原留言数据库。
 - 已上线首领远征限定、血月巨人从 2,000 生命起每轮加 200、夜间领工具，以及 Claude Code 的怪物分离、动作和夜间守墙。部署包更新了 `src/game/`、`src/world/threats.js`、`art/sprites/{bosses,creatures}.js` 共九个文件。本地 Edge 两轮各通过 506 项，抽查 32 张随机地图的巨人生成与可达性，核对了 Worker 游戏、图鉴和留言路由。
