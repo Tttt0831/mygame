@@ -2,6 +2,8 @@
 
 ## 当前 · 2026-12-13（北京时间）
 
+- **已推送 GitHub `main`：`ac02c16`**（14:05 北京时间）。包含本页 12-13 的全部条目（六项调整、巢穴守卫、封面像素按钮、操作简化、主线 10 章、征途地图）。公开 Sites 尚未发布，需 Codex 重新发布；部署包要新增 `src/ui/campaign-map.js`，并同步 `index.html`。上面各条里「仅本地未提交」的字样以这一条为准。
+
 - **征途地图（12-13 用户提出，已完成）**：新增 `src/ui/campaign-map.js`（`LongNightAtlas`，`index.html` 与 `tests/realm.html` 已引入，**Sites 打包要带上这个新文件**）。新战役 `restart`、过关 `depart` 后 `showCampaignMap()` 进入 `state: 'campaign'`；`beginChapter()`（出征 / Enter）开打，`leaveCampaignMap()`（Esc / 主菜单）存档回主菜单；暂停菜单「进度地图」开 `modal: 'atlas'`。`STORY_STAGES` 加 `brief/news/threat` 文案。`view.js` 导出 `parts.button`、存档槽显示「征途地图」。测试新增 3 项并改 4 处开局流程，软/严格各 548 项通过；截图看过第 1、4 章地图与暂停菜单。
 
 - **主线 10 章（12-13 用户定，已完成，仅本地未提交）**，13:46 北京时间。前 4 章逐章解锁、第 5 章全开、6–10 章加难度；用户没回复的细节按默认：每章从篝火重开、第一关保留法术/银行、第 2 章只要求撑过血月。
