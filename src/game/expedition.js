@@ -25,14 +25,25 @@
     return raid?.final && !raid.returning && raid.target === nest && raid.stage !== 'approach';
   }
 
+  // a boss calls only a handful of helpers at a time (2026-12-13: 3–5, was a full wave of 25 or more)
+  const SUMMON = { min: 3, max: 5, roster: ['grunt', 'scout', 'breaker', 'ash', 'grunt', 'coffin', 'scout', 'priest'] };
+
   function startWave(game, raid, reinforcement = false) {
-    const roster = reinforcement ? ['grunt', 'scout', 'breaker', 'ash', 'grunt', 'coffin', 'scout', 'priest'] : WAVES[raid.waveIndex];
+    if (reinforcement) {
+      const count = SUMMON.min + Math.floor(Math.random() * (SUMMON.max - SUMMON.min + 1));
+      const start = (raid.summons = (raid.summons || 0) + 1) * 3;
+      raid.waveQueue = Array.from({ length: count }, (_, i) => SUMMON.roster[(start + i) % SUMMON.roster.length]);
+      raid.waveWait = null;
+      game.notice('首领召来 ' + count + ' 只援军');
+      return;
+    }
+    const roster = WAVES[raid.waveIndex];
     const extra = Math.max(0, Math.round((game.enemyPressure - 1) * 3 + (raid.team.length - FINAL_MIN) / 3));
     const count = 25 + Math.min(5, raid.waveIndex + extra);
     const fill = ['grunt', 'scout', 'grunt', 'breaker', 'grunt', 'ash', 'scout', 'coffin'];
     raid.waveQueue = [...roster, ...Array.from({ length: count - roster.length }, (_, i) => fill[i % fill.length])];
     raid.waveWait = null;
-    game.notice(reinforcement ? '首领召来一波援军' : '决战 · 第 ' + (raid.waveIndex + 1) + ' 波守军');
+    game.notice('决战 · 第 ' + (raid.waveIndex + 1) + ' 波守军');
   }
 
   function sendWave(game, raid, leader) {
@@ -70,12 +81,13 @@
   }
 
   function bossHealth(game, raid, rule) {
-    return rule.hp + (raid.team.length - FINAL_MIN) * 14 + Math.min(120, Math.max(0, game.day - 6) * 10);
+    const base = rule.hp + (raid.team.length - FINAL_MIN) * 14 + Math.min(120, Math.max(0, game.day - 6) * 10);
+    return Math.round(base * (game.stage?.hp || 1));
   }
 
   function awakenBoss(game, raid, leader) {
     const { target } = raid;
-    const profile = BOSSES[target.id - 1];
+    const profile = game.bossProfile ? game.bossProfile(target) : BOSSES[target.id - 1];
     const boss = makeEnemy(game, entry(target, leader), profile.kind, target, leader, profile);
     if (!boss) return;
     raid.stage = 'boss';
@@ -124,7 +136,7 @@
     if (raid.pattern > 0) return;
     const cast = raid.hazard;
     if (cast) {
-      for (const unit of [game.player, ...raid.team, game.siegeCart, game.elemental]) {
+      for (const unit of [game.player, ...raid.team, ...game.siegeCarts, game.elemental]) {
         if (!(unit?.hp > 0) || unit.invuln > 0 || !cast.zones.some(zone => inHazard(unit, zone))) continue;
         game.hurt(unit, cast.damage);
         if (unit === game.player) unit.invuln = 0.65;
@@ -174,8 +186,9 @@
       const spirit = game.elemental?.hp > 0 && distance(guard, game.elemental) < 48 && game.elemental;
       if (spirit && guard.kind !== 'scout') guard.pursuer = spirit;
       else if (guard.finalBoss) guard.pursuer = defender || closest(guard, raid.team, (p, d) => p.role === 'warrior' && p.hp > 0 && d < 195) || leader;
-      else if (guard.kind === 'scout' && game.siegeCart?.hp > 0 &&
-        distance(guard, game.siegeCart) < 155) guard.pursuer = game.siegeCart;
+      else if (guard.kind === 'scout' && closest(guard, game.siegeCarts, (cart, d) => cart.hp > 0 && d < 155)) {
+        guard.pursuer = closest(guard, game.siegeCarts, cart => cart.hp > 0);
+      }
       else if (defender && guard.kind !== 'scout') guard.pursuer = defender;
       else if (support && !guard.finalBoss) guard.pursuer = support;
       else if (!game.inPursuit(raid.target, guard.pursuer)) guard.pursuer = closest(guard, raid.team, p => p.hp > 0);
@@ -263,7 +276,7 @@
       }
     }
     if (person.role === 'builder' || person.role === 'priest' && person.specialty !== 'darkMage') {
-      const cart = game.siegeCart;
+      const cart = closest(person, game.siegeCarts, unit => unit.hp > 0);
       const front = closest(person, raid.team, p => p.role === 'warrior' && p.hp > 0);
       const escort = person.role === 'builder' && cart ? cart : front || entrance;
       if (distance(person, escort) > 58) move(escort);
@@ -308,5 +321,5 @@
     game.notice('远征队正在撤回营地');
   }
 
-  root.LongNightExpedition = { FINAL_MIN, RAID_MAX, WAVE_COUNT: WAVES.length, STAGES, active, update, regroup, act, withdraw, restore };
+  root.LongNightExpedition = { FINAL_MIN, RAID_MAX, WAVE_COUNT: WAVES.length, STAGES, SUMMON, active, update, regroup, act, withdraw, restore };
 })(globalThis);

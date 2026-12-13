@@ -56,7 +56,8 @@
       huntCheckAt, huntNav, huntStuck, skippedPrey, skipPreyUntil, ...rest }) => rest;
     const { altar, ...map } = game.map;
     const save = {
-      version: 1, state: game.state, chapter: game.chapter, safe: game.safe, residentId: game.residentId,
+      version: 1, state: game.state, chapter: game.chapter, story: !!game.story, stageClear: game.stageClear || 0, clearedStage: game.clearedStage || 0, caveFelled: !!game.caveFelled,
+      safe: game.safe, residentId: game.residentId,
       warriorBaseHp: ROLES.warrior.hp, raiderBalance: 1,
       wildlifeBaseHp: { deer: WILDLIFE.deer.hp, bear: WILDLIFE.bear.hp },
       player: actor(game.player), residents: game.residents.map(actor), casualties: game.casualties, rescued: game.rescued, rescues: game.rescues,
@@ -71,10 +72,10 @@
       shots: game.shots.map(({ source, ...shot }) => ({ ...shot, sourceId: source === game.player ? 0 : shot.hostile ? null : source?.id })),
       tracked: game.tracked && { x: game.tracked.x, y: game.tracked.y, cell: game.tracked.cell },
       loot: game.loot, dragon: game.dragon, gathering: game.gathering, parts: game.parts, exploreCargo: game.exploreCargo,
-      satelliteNests: game.satelliteNests, defending: game.defending,
+      satelliteNests: game.satelliteNests,
       nightPost: game.nightPost,
       wallAlerts: [...game.wallAlerts],
-      bank: game.bank, bankPending: game.bankPending, merchantSite: game.merchantSite, siegeCart: game.siegeCart && actor(game.siegeCart), foundation: game.foundation,
+      bank: game.bank, bankPending: game.bankPending, merchantSite: game.merchantSite, siegeCarts: game.siegeCarts.map(actor), siegeLevel: game.siegeLevel, foundation: game.foundation,
       raid: game.raid && { ...game.raid, target: game.raid.target.id, team: game.raid.team.map(p => p.id) },
       coins: game.coins, tokens: game.tokens, keptTokens: game.keptTokens, staff: game.staff, magic: game.magic,
       staffAwake: game.staffAwake, learnedSpells: game.learnedSpells, spellRanks: game.spellRanks,
@@ -122,8 +123,12 @@
     try {
       game.resetRuntime();
       for (const key of ['state', 'chapter', 'safe', 'residentId', 'player', 'residents', 'rescues', 'rescued', 'phase', 'phaseLeft', 'day',
-        'spawnClock', 'loot', 'gathering', 'parts', 'exploreCargo', 'foundation', 'bank', 'merchantSite', 'siegeCart', 'coins',
+        'spawnClock', 'loot', 'gathering', 'parts', 'exploreCargo', 'foundation', 'bank', 'merchantSite', 'coins',
         'tokens', 'keptTokens', 'staff', 'magic', 'relocations', 'deaths', 'bossWins', 'startedAt']) game[key] = s[key];
+      game.story = !!s.story;  // campaigns from before the story chapters keep the old chapter 1
+      game.stageClear = s.stageClear || 0;
+      game.clearedStage = s.clearedStage || 0;
+      game.caveFelled = !!s.caveFelled;
       game.dragon = s.dragon;
       game.bankPending = !!s.bankPending;
       game.casualties = s.casualties || [];
@@ -138,7 +143,10 @@
         person.name = residentIdentity(person);
         game.residentId = Math.max(game.residentId || 0, person.id);
       }
-      if (game.siegeCart && game.siegeCart.maxHp === undefined) game.siegeCart.hp = game.siegeCart.maxHp = 34;
+      // saves from before 2026-12-13 kept a single cart
+      game.siegeCarts = s.siegeCarts || (s.siegeCart ? [s.siegeCart] : []);
+      for (const cart of game.siegeCarts) if (cart.maxHp === undefined) cart.hp = cart.maxHp = 34;
+      game.siegeLevel = s.siegeLevel || Math.max(1, ...game.siegeCarts.map(cart => cart.rank || 1));
       game.staffAwake = s.staffAwake ?? (game.staff > 0 || game.magic > 0);
       game.learnedSpells = s.learnedSpells || {};
       game.spellRanks = s.spellRanks || {};
@@ -152,7 +160,6 @@
       if (warriorBonus !== 0) for (const person of game.residents) {
         if (person.role === 'warrior' && !person.specialty && person.hp > 0) person.hp = Math.min(residentMaxHp(person), person.hp + warriorBonus);
       }
-      game.defending = !!s.defending;
       game.phaseLeft = game.night ? Math.min(game.phaseLeft, HOURS[game.phase]) : game.phaseLeft;
       game.satelliteNests = s.satelliteNests || [];
       const rows = s.exploration.length / COLS;
@@ -242,7 +249,8 @@
         enemy.hp = Math.max(1, Math.round(giantHealth * enemy.hp / enemy.maxHp));
         enemy.maxHp = giantHealth;
       }
-      game.nightPost = game.canIssueNightOrders ? s.nightPost || null : null;
+      // an old day-time recall (`defending`) comes back as a standing order at the fire
+      game.nightPost = game.canIssueOrders ? s.nightPost || (s.defending && !game.night ? { x: game.camp.x, y: game.camp.y } : null) : null;
       game.wallAlerts = new Map(game.night ? s.wallAlerts || [] : []);
       game.syncGates();
       for (const person of game.residents) if (person.hp <= 0) game.recordResidentLoss(person);

@@ -16,6 +16,10 @@
 
   const BEARINGS = ['东', '东南', '南', '西南', '西', '西北', '北', '东北'];
   const SPELL_SLOTS = ['KeyQ', 'KeyE'];
+  // each spell's pixel icon on the skill bar and in the spell book, tinted from the spell's own colour
+  const SPELL_ICONS = { KeyQ: 'bolt', KeyE: 'whirl', groundFire: 'flame', bounty: 'bounty', blessing: 'halo', barrier: 'wall', elemental: 'sprout', starSeal: 'star' };
+  const shade = (hex, k) => '#' + [1, 3, 5].map(i => Math.round(parseInt(hex.slice(i, i + 2), 16) * k).toString(16).padStart(2, '0')).join('');
+  const spellColors = key => { const base = SPELLS[key].color; return [base, shade(base, 0.68), shade(base, 0.4)]; };
   const SPELL_DETAILS = {
     KeyQ: r => ['短暂预警后落雷，中心伤害更高。', `中心 ${r.centerDamage} · 边缘 ${r.edgeDamage} 伤害`],
     KeyE: r => ['把敌人拉到一起，重型怪抗牵引。', `范围 ${r.radius} · 持续 ${r.duration} 秒`],
@@ -171,6 +175,7 @@
 
   function buttons(game, interaction = game.state === 'playing' && !game.modal ? game.interaction() : null) {
     const close = button(746, 112, 62, 34, '返回', () => { game.modal = null; });
+    if (game.state === 'campaign' || game.modal === 'atlas') return root.LongNightAtlas.buttons(game);
     if (game.state === 'menu') {
       return game.modal ? slotButtons(game) : [
         { ...button(152, 370, 220, 54, '战役存档', () => game.showSaveSlots(), '三个存档位 · Enter', true), style: 'plaque' },
@@ -217,15 +222,15 @@
         const slot = SPELL_SLOTS.find(s => game.spellSlots[s] === id && game.spellRank(id));
         const level = game.spellRank(id);
         return { ...button(180, 173 + i * 38, 238, 34, choice.name, () => { game.selectedSpell = id; },
-          level ? `${level} 阶` : '未学', id === key), icon: 'gem', keycap: slot?.at(-1) };
+          level ? `${level} 阶` : '未学', id === key), icon: SPELL_ICONS[id], iconColors: spellColors(id), keycap: slot?.at(-1) };
       }),
       button(448, 306, 344, 49, next ? (rank ? `升至 ${rank + 1} 阶` : `学习${spell.name}`) : '已满阶',
         () => rank ? game.upgradeSpell(key) : game.learnSpell(key), next ? prerequisite || `${next.cost} 魔晶` : '',
-        !!next && !prerequisite && game.nearCamp && game.tokens >= next.cost),
+        !!next && !prerequisite && game.tokens >= next.cost),
       ...SPELL_SLOTS.map((slot, i) => {
         const equipped = game.spellSlots[slot] === key && rank;
         return button(448 + i * 175, 367, 169, 45, `${equipped ? '已装备' : '装备到'} ${slot.at(-1)}`,
-          () => game.equipSpell(key, slot), '', !!rank && game.nearCamp && !game.night);
+          () => game.equipSpell(key, slot), '', !!rank);
       }),
       ...(game.staffAwake ? [button(448, 445, 169, 42, '强化法杖伤害', () => game.evolve('staff'), game.staff < 4 ? `${5 + game.staff * 3} 魔晶` : '已满阶'),
         button(623, 445, 169, 42, '强化法杖射速', () => game.evolve('magic'), game.magic < 4 ? `${5 + game.magic * 3} 魔晶` : '已满阶')]
@@ -239,7 +244,8 @@
     if (game.modal === 'pause') return [close,
       button(341, 240, 278, 51, '继续游戏', () => { game.modal = null; }),
       button(341, 304, 278, 51, '保存进度', () => game.saveManually(), '', true),
-      button(341, 368, 278, 51, '保存并返回主菜单', () => game.saveManually(true))];
+      button(341, 368, 278, 51, '保存并返回主菜单', () => game.saveManually(true)),
+      ...(game.story && !game.tutorial ? [button(341, 432, 278, 51, '进度地图', () => { game.modal = 'atlas'; game.atlasPick = game.chapter; })] : [])];
     if (game.modal === 'raid') {
       const finalAvailable = game.camp.level >= MAX_CAMP_LEVEL;
       return [close, ...game.discoveredNests().map((n, i) => button(185 + i * 199, 182, 186, 46, n.minor ? '小型魔窟' : '巢穴 ' + n.id,
@@ -259,26 +265,21 @@
       button(499, 61, 110, 28, null, () => game.openModal('magic')),
       button(783, 11, 162, 82, null, () => game.openModal('map')),
       button(616, 11, 151, 82, null, () => game.openModal('parts')),
-      ...(game.canIssueNightOrders ? [
+      ...(game.canIssueOrders ? [
         // V rallies the troops to the king; the small button aims a post elsewhere (touch has no right-click)
         { ...button(751, 103, 104, 28, game.nightPost ? '撤回' : '集合', () => game.toggleDefense(), '', !!game.nightPost), icon: 'shield', keycap: 'V' },
         { ...button(859, 103, 86, 28, game.nightPostAiming ? '取消' : '选位', () => game.aimNightPost(), '', game.nightPostAiming) }
-      ] : [{ ...button(751, 103, 194, 28, game.raid?.final && !game.raid.returning ? '远征撤退' :
-        game.night ? '夜间守营' : game.defending ? '解除回防' : '全体回防',
-      () => game.toggleDefense(), '', game.night || game.defending), icon: 'shield', keycap: 'V' }]),
+      ] : game.raid?.final && !game.raid.returning ? [{ ...button(751, 103, 194, 28, '全队集结',
+        () => game.toggleDefense()), icon: 'shield', keycap: 'V' }] : []),
       action(14, 104, '营地', 'build', 'B', () => game.openConstruction(), !!game.sidePanel),
-      { ...action(124, 123, game.camp.level === MAX_CAMP_LEVEL ? '修复营地' : '升级营地', 'fire', 'R', () => game.upgrade()),
-        note: (CAMP_UPGRADE_COSTS[game.camp.level] ?? 7) + ' 金' },
-      action(253, 111, game.raid ? '远征中' : '远征', 'sword', 'T', () => game.prepareRaid(), !!game.raid),
+      action(124, 123, '技能', 'staff', 'R', () => game.openSkills(), game.modal === 'magic'),
+      action(253, 111, !game.raid ? '远征' : game.raid.returning ? '返营中' : '取消远征', 'sword', 'T',
+        () => game.raid ? game.cancelRaid() : game.prepareRaid(), !!game.raid),
       ...(game.map.altar && !game.dragon ? [action(370, 120, game.gathering ? '取消集结' : '集结', 'signal', 'X', () => game.toggleGather())] : []),
       ...(follower ? [{ ...action(573, 141, follower.follow ? '解除跟随' : '雇作随从 · 2 金', 'shield', '', () => game.toggleFollower(follower)), y: 507 }] : []),
       ...(game.staffAwake
-        ? SPELL_SLOTS.map((slot, i) => {
-          const key = game.spellSlots[slot], spell = SPELLS[key];
-          const time = game.spellTimers[key], rank = game.spellRank(key);
-          return action(500 + i * 108, 103, time > 0 ? Math.ceil(time) + '秒' : game.spellAiming === key ? '选落点' : spell.name,
-            i === 0 ? 'staff' : 'gem', slot.at(-1), () => game.useSpell(slot, true), rank > 0 && !(time > 0));
-        })
+        ? SPELL_SLOTS.map((slot, i) => ({ ...button(500 + i * 108, 536, 103, 52, SPELLS[game.spellSlots[slot]].name,
+          () => game.useSpell(slot, true)), style: 'skill', slot }))
         : [action(500, 213, '法杖与法术', 'staff', '', () => game.openModal('magic'))]),
       ...(interaction ? [action(720, 226, interaction.label, 'hand', 'F', () => game.interact(), true)] : []),
       ...(game.buildMode === 'field' ? [button(583, 455, 126, 36, '取消选址', () => game.cancelBuildMode())] : []),
@@ -324,7 +325,7 @@
       return [rule.name, note, () => game.planWorkshopUpgrade(kind), kind];
     };
     const siege = game.inspectSiegeUpgrade();
-    const siegeNote = !game.siegeCart ? '先在施工栏造攻城车' : !siege.rank ? '已满级' :
+    const siegeNote = !game.siegeCarts.length ? '先在施工栏造攻城车' : !siege.rank ? '已满级' :
       siege.problem && !siege.problem.startsWith('需要') ? siege.problem : `升 ${siege.rank} 级 · ${siege.cost} 金`;
     const items = game.sidePanel === 'construction' ? Object.entries(PLANS).map(([key, item]) => [item.name,
       game.camp.level < item.level ? `${item.level} 级解锁` : key === 'tower' ? '选地新建或升阶' :
@@ -337,7 +338,9 @@
       ]) : [
         ...Object.keys(WORKSHOP_UPGRADES).map(tradeUpgrade),
         ['升级攻城车', siegeNote, () => game.upgradeSiege()],
-        ['法杖与法术', `普攻 ${game.staffDamage} · 间隔 ${game.staffInterval} 秒`, () => game.openModal('magic')],
+        [game.camp.level >= game.campCap ? '营地已满级' : '升级营地', game.camp.level === MAX_CAMP_LEVEL ? '已满级 · 可修复' :
+          game.camp.level >= game.campCap ? `本章最高 ${game.campCap} 级` : `${CAMP_UPGRADE_COSTS[game.camp.level]} 金 · 篝火旁`,
+          () => game.camp.level === MAX_CAMP_LEVEL ? game.repairCamp() : game.upgrade()],
         ['强化射速', game.magic < 4 ? `${5 + game.magic * 3} 魔晶` : '已满阶', () => game.evolve('magic')],
         ['打造' + PARTS.craft, game.parts.craft ? '已完成' : game.foundation ? '制作中' : '3 级 · 两名建筑师', () => game.craftFoundation()],
         ['修复营地', game.camp.level < 3 ? '3 级解锁' : '7 金', () => game.repairCamp()]
@@ -353,7 +356,7 @@
       ...items.map(([name, note, run, key, staff], i) => {
         let icon = key;
         if (game.sidePanel === 'workshops') icon = ROLE_ICONS[key] || 'build';
-        if (game.sidePanel === 'upgrades') icon = ['build', 'bow', 'shield', 'seal', 'siege', 'staff', 'gem', 'altar', 'build'][i];
+        if (game.sidePanel === 'upgrades') icon = ['build', 'bow', 'shield', 'seal', 'siege', 'fire', 'gem', 'altar', 'build'][i];
         return { ...button(768, 175 + i * height, 170, height - 4, name, run, note, !!key && game.buildMode === key),
           icon, keycap: staff ? '' : String(i + 1), shortcut: 'Digit' + (i + 1) };
       })];
@@ -414,30 +417,81 @@
     else if (!game.personnelAvailable(current)) game.text('该居民回营且结束当前任务后可调整。', 482, 441, 13, MUTE);
   }
 
+  // a cover-menu plaque drawn on the 2-pixel sprite grid: stepped corners, a thick dark outline, a bevelled
+  // rim, corner rivets and pixel-font lettering, so it matches the title lockup and the sprites
   function plaque(game, b) {
-    const c = game.ctx, hot = hovered(game, b);
-    const lift = hot ? -1 : 0, y = b.y + lift;
-    art.rect(c, b.x + 3, b.y + b.h, b.w - 3, 4, '#00000070');
-    art.rect(c, b.x, y, b.w, b.h, '#120b07');
-    art.rect(c, b.x + 2, y + 2, b.w - 4, b.h - 4, b.active ? (hot ? '#d9a75c' : '#b9874a') : (hot ? '#8c7354' : '#6a5640'));
-    art.rect(c, b.x + 4, y + 4, b.w - 8, b.h - 8, b.active ? (hot ? '#6e4a26' : '#5a3c20') : (hot ? '#33402f' : '#26302a'));
-    art.rect(c, b.x + 4, y + 4, b.w - 8, 3, b.active ? '#8a5f33' : '#3a4639');
-    art.rect(c, b.x + 4, y + b.h - 7, b.w - 8, 3, '#00000038');
-    for (const dx of [6, b.w - 10]) for (const dy of [6, b.h - 10]) {
-      art.rect(c, b.x + dx, y + dy, 4, 4, '#2a1b10'); art.rect(c, b.x + dx + 1, y + dy + 1, 2, 2, b.active ? '#f2cc84' : '#a99067');
+    const c = game.ctx, hot = hovered(game, b), u = 2;
+    const x = b.x, y = b.y + (hot ? -u : 0), w = b.w, h = b.h;
+    const notched = (px, py, pw, ph, n, color) => {
+      art.rect(c, px + n, py, pw - n * 2, ph, color);
+      art.rect(c, px, py + n, pw, ph - n * 2, color);
+    };
+    const tone = b.active ? { rim: hot ? '#e2b062' : '#c48f4c', lit: '#f6d48d', face: hot ? '#74502a' : '#603f21', top: '#8f6234', low: '#3e2814' }
+      : { rim: hot ? '#93795a' : '#715c44', lit: '#b9a07a', face: hot ? '#36443a' : '#28322c', top: '#3f4c40', low: '#18201b' };
+    notched(x + u * 2, b.y + h + u, w - u * 2, u * 2, u, '#00000070');
+    notched(x, y, w, h, u * 2, '#120b07');
+    notched(x + u, y + u, w - u * 2, h - u * 2, u, tone.rim);
+    art.rect(c, x + u * 2, y + u, w - u * 6, u, tone.lit);
+    art.rect(c, x + u, y + u * 2, u, h - u * 6, tone.lit);
+    art.rect(c, x + u * 2, y + u * 2, w - u * 4, h - u * 4, '#120b07');
+    art.rect(c, x + u * 3, y + u * 3, w - u * 6, h - u * 6, tone.face);
+    art.rect(c, x + u * 3, y + u * 3, w - u * 6, u, tone.top);
+    art.rect(c, x + u * 3, y + h - u * 4, w - u * 6, u, tone.low);
+    for (const dx of [u * 5, w - u * 8]) for (const dy of [u * 5, h - u * 8]) {
+      art.rect(c, x + dx, y + dy, u * 3, u * 3, '#120b07');
+      art.rect(c, x + dx + u, y + dy + u, u, u, b.active ? '#f6d48d' : '#a99067');
     }
-    if (hot) { art.rect(c, b.x - 12, y + b.h / 2 - 4, 6, 8, '#f2cc84'); art.rect(c, b.x - 9, y + b.h / 2 - 2, 3, 4, '#fff1c5'); }
-    game.text(b.title, b.x + b.w / 2, y + b.h * (b.note ? 0.4 : 0.5), b.h > 50 ? 19 : 17, b.active ? '#fff1d4' : TEXT, 'center', '800');
-    if (b.note) game.text(b.note, b.x + b.w / 2, y + b.h * 0.74, 10, b.active ? '#f1cd8f' : MUTE, 'center');
+    if (hot) {
+      const mx = x - u * 7, my = y + h / 2;
+      art.rect(c, mx, my - u * 3, u, u * 6, '#120b07');
+      art.rect(c, mx + u, my - u * 3, u, u * 6, '#f2cc84');
+      art.rect(c, mx + u * 2, my - u * 2, u, u * 4, '#f2cc84');
+      art.rect(c, mx + u * 3, my - u, u, u * 2, '#fff1c5');
+    }
+    const title = b.active ? ['#fff7de', '#ffe3a6', '#f0bf72'] : ['#f2ecdc', '#d8cfb6', '#b9ae92'];
+    art.pixelText(c, b.title, x + w / 2, y + h * (b.note ? 0.4 : 0.5), { size: 11, scale: 2, align: 'center', weight: 500, threshold: 100,
+      ramp: title, outline: '#120b07', shadow: '#00000080' });
+    if (b.note) art.pixelText(c, b.note, x + w / 2, y + h * 0.74, { size: 11, scale: 1, align: 'center', weight: 400, threshold: 90,
+      ramp: [b.active ? '#f6d48d' : '#a9b3a5'], outline: null, shadow: '#00000099' });
+  }
+
+  // a skill slot: the spell's icon in a dark well with the cooldown drawn down over it, then its name,
+  // rank and crystal price; a gold rim while it waits for a target
+  function skillSlot(game, b) {
+    const c = game.ctx, key = game.spellSlots[b.slot], spell = SPELLS[key], rank = game.spellRank(key);
+    const rule = spell.ranks[Math.max(0, rank - 1)], time = game.spellTimers[key] || 0;
+    const price = key === 'bounty' ? rule.crystals : spell.castCost || 0, short = game.tokens < price;
+    const aiming = game.spellAiming === key, ready = rank > 0 && time <= 0 && !short, hot = hovered(game, b);
+    panel(c, b.x, b.y, b.w, b.h, aiming ? '#5d4a2c' : hot ? '#334438' : '#27352e', aiming ? '#f2cc84' : ready ? '#b6925f' : BORDER);
+    const well = { x: b.x + 5, y: b.y + 5, s: 42 };
+    art.rect(c, well.x, well.y, well.s, well.s, '#141b18');
+    art.rect(c, well.x + 1, well.y + 1, well.s - 2, well.s - 2, ready ? '#24302a' : '#1b221f');
+    art.icon(c, SPELL_ICONS[key], well.x + 4, well.y + 4, 3.4, rank ? spellColors(key) : ['#6d6a62', '#4c4a45', '#33312d']);
+    if (time > 0 && rule.recovery > 0) {
+      const cover = Math.ceil(well.s * Math.min(1, time / rule.recovery));
+      art.rect(c, well.x, well.y, well.s, cover, '#0b100ec8');
+      game.text(String(Math.ceil(time)), well.x + well.s / 2, well.y + well.s / 2 + 1, 17, '#fff1d4', 'center', '800');
+    } else if (!rank) art.rect(c, well.x, well.y, well.s, well.s, '#0b100e90');
+    if (aiming) for (const [dx, dy] of [[0, 0], [well.s - 4, 0], [0, well.s - 4], [well.s - 4, well.s - 4]]) art.rect(c, well.x + dx, well.y + dy, 4, 4, '#f2cc84');
+    const tx = b.x + 53;
+    game.text(spell.name, tx, b.y + 14, spell.name.length > 3 ? 11 : 14, rank ? TEXT : MUTE, 'left', '800');
+    game.text(!rank ? '未学' : key === 'bounty' ? '无冷却' : `${rank} 阶`, tx, b.y + 29, 10, rank ? GOLD : MUTE, 'left');
+    for (let i = 0; i < rank; i++) art.rect(c, well.x + well.s - 7 - i * 6, well.y + well.s - 6, 4, 3, '#f2cc84');
+    art.icon(c, 'gem', tx - 1, b.y + 36, 1.1, short ? ['#f19a86', '#b4574a', '#5e2a24'] : ['#d6bcff', '#9a74d8', '#4f3b78']);
+    game.text(key === 'bounty' ? `${price}→${rule.gold}金` : price ? `${price} 魔晶` : '免费', tx + 13, b.y + 42, 10, short ? '#f19a86' : '#cdb6f2', 'left');
+    art.rect(c, well.x - 2, well.y - 2, 13, 13, '#1b241f');
+    art.rect(c, well.x - 2, well.y - 2, 13, 1, '#6a5638');
+    game.text(b.slot.at(-1), well.x + 4.5, well.y + 5, 10, GOLD, 'center', '800');
   }
 
   function renderButton(game, b) {
     if (!b.title) return;
     if (b.style === 'plaque') return plaque(game, b);
+    if (b.style === 'skill') return skillSlot(game, b);
     const hot = hovered(game, b);
     panel(game.ctx, b.x, b.y, b.w, b.h, b.active ? (hot ? '#664d33' : '#55412d') : (hot ? '#334438' : '#27352e'),
       b.active || hot ? '#b6925f' : BORDER);
-    if (b.icon) art.icon(game.ctx, b.icon, b.x + 8, b.y + (b.h - 18) / 2, 1.8);
+    if (b.icon) art.icon(game.ctx, b.icon, b.x + 8, b.y + (b.h - 18) / 2, 1.8, b.iconColors);
     const align = b.icon ? 'left' : 'center';
     const x = b.icon ? b.x + 33 : b.x + b.w / 2;
     const titleSize = b.icon ? (b.title.length > 9 ? 12 : 14) : (b.w > 157 ? 16 : 14);
@@ -636,6 +690,7 @@
     if (!game.hasMount && game.mountSite) return game.exploration.has(game.mountSite) ?
       '地图已标出黑马 · 靠近后按 F 上马' : '沿难民营的方向探索，可在野外找到坐骑';
     if (!game.residents.some(p => p.role === 'builder')) return '在营地的工坊页修建木匠棚，让居民领取木槌';
+    if (game.stage?.goalText) return game.camp.level < game.campCap ? '升级营地、扩充人手 · 本章营地最高 ' + game.campCap + ' 级' : '本章目标：' + game.stage.hint;
     return '升级营地、发展经济，集齐召唤祭坛的四个部件';
   }
 
@@ -724,7 +779,7 @@
     panel(c, 12, 10, 760, 85, '#1d291feb');
     art.pixelText(c, '长夜归途', 24, 34, { size: 11, scale: 2, weight: 900,
       ramp: ['#fff0c8', '#f1c77f', '#cf9450'], outline: '#130c07', shadow: '#00000080' });
-    game.text('第 ' + game.chapter + ' / ' + MAX_CHAPTER + ' 章 · 第 ' + game.day + ' 日', 26, 69, 12, MUTE);
+    game.text('第 ' + game.chapter + ' / ' + (game.maxChapter || MAX_CHAPTER) + ' 章 · 第 ' + game.day + ' 日', 26, 69, 12, MUTE);
     art.rect(c, 176, 18, 1, 66, '#5d4d37');
     phaseGlyph(c, game, 186, 25);
     game.text(PHASES[game.phase] + '  ' + clockText(game.phaseLeft), 206, 33, 17, PERIOD[game.phase], 'left', '800');
@@ -737,12 +792,20 @@
     purse(game, 472, 16);
     art.icon(c, 'gem', 527, 67, 1.15, ['#f1d3ff', '#b08aee', '#6b4e9d']);
     game.text('魔晶 ' + game.tokens, 542, 73, 11, '#d6baf6');
-    game.text('祭坛部件 ' + game.materialCount + '/4  ›', 628, 32, 14, TEXT);
-    Object.keys(PARTS).forEach((key, i) => {
-      const x = 628 + i * 29;
-      art.rect(c, x, 54, 23, 24, game.parts[key] ? '#594833' : '#354437');
-      art.icon(c, PART_ICONS[key], x + 3, 57, 1.7, game.parts[key] ? undefined : ['#a7ae95', '#727f6d', '#4f5d50']);
-    });
+    if (game.stage?.goalText) {
+      // an early story chapter shows its goal and progress where the altar parts would be
+      game.text('本章目标', 628, 32, 14, TEXT);
+      art.icon(c, 'sword', 628, 48, 1.4);
+      game.text(game.stage.goalText, 648, 56, 12, game.stageClear ? '#b2e2a1' : GOLD);
+      game.text(game.stageProgress(), 648, 76, 11, game.stageClear ? '#b2e2a1' : MUTE);
+    } else {
+      game.text('祭坛部件 ' + game.materialCount + '/4  ›', 628, 32, 14, TEXT);
+      Object.keys(PARTS).forEach((key, i) => {
+        const x = 628 + i * 29;
+        art.rect(c, x, 54, 23, 24, game.parts[key] ? '#594833' : '#354437');
+        art.icon(c, PART_ICONS[key], x + 3, 57, 1.7, game.parts[key] ? undefined : ['#a7ae95', '#727f6d', '#4f5d50']);
+      });
+    }
     panel(c, 782, 10, 163, 85, '#1a291f');
     art.icon(c, 'map', 799, 27, 2.5);
     game.text('地图 M', 791, 68, 12, MUTE);
@@ -771,8 +834,8 @@
     else if (game.raid?.final) message = (game.raid.returning ? '远征队撤回营地' : game.raid.stage === 'guards' ?
       '守军第 ' + (game.raid.waveIndex + 1) + ' / ' + expedition.WAVE_COUNT + ' 波' : expedition.STAGES[game.raid.stage]) +
       ' · ' + game.raid.team.filter(p => p.hp > 0).length + ' 人' + (game.raid.elapsed ? ' · ' + clockText(game.raid.elapsed) : '');
-    else if (game.canIssueNightOrders) message = game.nightPost ? (game.touchMode ? '部队将守住标记位置' : '右键调整守位 · V 恢复自动守营') :
-      (game.touchMode ? '按「集合」让部队到国王身边' : 'V 让部队到国王身边集合 · 右键地面指定守位');
+    else if (game.canIssueOrders && (game.night || game.nightPost)) message = game.nightPost ? (game.touchMode ? '部队将守住标记位置' :
+      '右键换个位置 · V 撤回指令') : (game.touchMode ? '按「集合」让部队到国王身边' : 'V 让部队到国王身边集合 · 右键地面指定守位');
     else if (interaction?.kind !== 'promote' && !game.tutorial) message = guidance(game);
     if (message) {
       panel(c, 222, 103, 516, 28, '#1c271edb', '#665d44');
@@ -812,7 +875,7 @@
             save ? undefined : ['#a7ae95', '#727f6d', '#4f5d50']);
           game.text('存档 ' + (slot + 1), mid - 16, 240, 18, save ? GOLD : MUTE, 'left', '800');
           game.text(save ? `第 ${save.chapter} 章 · 第 ${save.day} 日` : '空槽位', mid, 274, 15, TEXT, 'center');
-          const phase = save && (save.state === 'won' ? '已通关' : save.state === 'safe' ? '安全营地' : PHASES[save.phase]);
+          const phase = save && (save.state === 'won' ? '已通关' : save.state === 'safe' ? '安全营地' : save.state === 'campaign' ? '征途地图' : PHASES[save.phase]);
           if (phase) game.text(phase, mid, 298, 12, save.state === 'won' ? GOLD : MUTE, 'center');
         });
         game.text('存档保存在当前浏览器。按 1–3 也可打开对应槽位。', 480, 468, 13, MUTE, 'center');
@@ -835,7 +898,8 @@
     panel(c, 151, 99, 672, 429);
     if (game.state === 'safe') {
       heading(game, '安全营地', 181, 140);
-      game.text(game.retrying ? '选择同行居民，再次出征' : '本轮撤出 ' + game.rescued + ' 人 · 选择下一轮同行者', 182, 177, 14, MUTE);
+      game.text(game.retrying ? '选择同行居民，再次出征' : game.clearedStage ? `第 ${game.clearedStage} 章完成 · 营地 ${game.rescued} 人 · 选择下一章同行者` :
+        '本轮撤出 ' + game.rescued + ' 人 · 选择下一轮同行者', 182, 177, 14, MUTE);
     } else if (game.modal === 'map') {
       heading(game, '荒野地图', 179, 131);
       const warning = game.raidWarning;
@@ -876,10 +940,10 @@
       game.text(spell.name, 448, 194, 24, spell.color, 'left', '800');
       game.text(description, 448, 228, 14, TEXT);
       game.text(effects, 448, 253, 13, TEXT);
-      game.text(`冷却 ${current.recovery} 秒` + (spell.castCost ? ` · 每次施放 ${spell.castCost} 魔晶` : ''), 448, 277, 13, MUTE);
+      game.text((current.recovery ? `冷却 ${current.recovery} 秒` : '无冷却') + (spell.castCost ? ` · 每次施放 ${spell.castCost} 魔晶` : ''), 448, 277, 13, MUTE);
       if (next) game.text(`下阶 · ${SPELL_DETAILS[key](next)[1]}`, 448, 294, 12, GOLD);
       game.text(`法杖普攻 ${game.staffDamage} · 射击间隔 ${game.staffInterval} 秒 · 射程 ${root.LongNightRules.STAFF_RANGE}`, 448, 430, 13, TEXT);
-      game.text(game.parts.explore ? '在篝火旁研习法术，白昼可为 Q、E 更换装备。' : '将引龙古符带回营地，解锁法术与牧师。', 480, 505, 13, MUTE, 'center');
+      game.text(game.parts.explore ? '随时按 R 研习、升阶法术，并为 Q、E 更换装备。' : '将引龙古符带回营地，解锁法术与牧师。', 480, 505, 13, MUTE, 'center');
     } else if (game.modal === 'specialty') {
       const person = game.specialtyTarget;
       heading(game, person?.role === 'priest' ? '牧师分支转职' : '选择专精', 181, 137);
@@ -925,17 +989,20 @@
     else if (aiming && game.buildMode) {
       preview = game.inspectPlacement(game.buildMode, game.worldPoint(game.pointer.x, game.pointer.y));
     } else if (aiming && game.nightPostAiming) preview = game.inspectNightPost(game.worldPoint(game.pointer.x, game.pointer.y));
-    if (game.state === 'menu') titleScene(game);
-    else world(game, aiming, preview, interaction);
-    if (game.state === 'playing') { hud(game, preview, interaction); if (!game.modal) sidebar(game); }
-    if (game.touchMode && game.state === 'playing' && !game.modal) game.drawTouch(!game.sidePanel && !game.nightPostAiming && !game.spellAiming);
-    if (game.tutorial && game.state === 'playing' && !game.modal && !game.sidePanel) tutorialGuide(game);
-    if (game.modal || game.state !== 'playing') overlay(game);
+    if (game.state === 'campaign' || game.modal === 'atlas') root.LongNightAtlas.draw(game);
+    else {
+      if (game.state === 'menu') titleScene(game);
+      else world(game, aiming, preview, interaction);
+      if (game.state === 'playing') { hud(game, preview, interaction); if (!game.modal) sidebar(game); }
+      if (game.touchMode && game.state === 'playing' && !game.modal) game.drawTouch(!game.sidePanel && !game.nightPostAiming && !game.spellAiming);
+      if (game.tutorial && game.state === 'playing' && !game.modal && !game.sidePanel) tutorialGuide(game);
+      if (game.modal || game.state !== 'playing') overlay(game);
+    }
     const shown = buttons(game, interaction);
     for (const b of shown) if (!b.top) renderButton(game, b);
     for (const b of shown) if (b.top) renderButton(game, b);
     c.restore();
   }
 
-  root.LastStandRealmView = { draw, buttons, sidebarBounds };
+  root.LastStandRealmView = { draw, buttons, sidebarBounds, parts: { button } };
 })(globalThis);

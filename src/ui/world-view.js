@@ -211,6 +211,128 @@
     c.restore();
   }
 
+  // ---- weapon effects (2026-12-13): arrows fly as arrows, blades leave a swept arc, hits spark ----
+  const px = (c, x, y, size, color) => art.rect(c, Math.round(x - size / 2), Math.round(y - size / 2), size, size, color);
+
+  // a pixel arrow from screen point `tail` to `head`: wooden shaft, pale steel head, coloured fletching
+  function arrowSprite(c, tail, head, fletch) {
+    const dx = head.x - tail.x, dy = head.y - tail.y, d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
+    line(c, tail, head, '#2a2230', 3.2);
+    line(c, tail, head, '#d6b07a', 1.6);
+    px(c, head.x + ux, head.y + uy, 3, '#2a2230');
+    px(c, head.x + ux * 1.5, head.y + uy * 1.5, 2, '#f2f5f0');
+    for (const side of [-1, 1]) px(c, tail.x - uy * side * 1.8 + ux, tail.y + ux * side * 1.8 + uy, 2, fletch);
+  }
+
+  // an arrow in flight rides a low arc to the point it was loosed at, then drops; its shadow stays on the ground
+  function drawArrow(game, shot) {
+    const c = game.ctx, base = shot.wallPass === undefined ? 20 : 35;
+    const speed = Math.hypot(shot.vx, shot.vy) || 1, peak = Math.min(22, shot.flight * speed * 0.11);
+    const height = t => base + peak * Math.sin(clamp(t / shot.flight, 0, 1) * Math.PI) - Math.max(0, t - shot.flight) * 60;
+    const at = back => game.screen({ x: shot.x - shot.vx * back, y: shot.y - shot.vy * back }, height(shot.age - back));
+    const head = at(0), tail = at(Math.min(shot.age, 0.032)), trail = at(Math.min(shot.age, 0.09));
+    const ground = game.screen(shot, 0);
+    art.rect(c, Math.round(ground.x) - 2, Math.round(ground.y), 4, 1, '#0d141238');
+    c.save(); c.globalAlpha *= 0.35; line(c, trail, tail, '#f4ecd6', 1); c.restore();
+    arrowSprite(c, tail, head, shot.color);
+  }
+
+  const STRIKES = {
+    // a sword sweep: a bright crescent swung across the target
+    slash(game, e, t) {
+      const c = game.ctx, at = game.screen(e.to, 16), sweep = Math.min(1, t * 1.8);
+      const point = k => { const a = e.angle - 1.2 + 2.4 * k, r = 16 - Math.abs(k - 0.5) * 5; return { x: at.x - Math.cos(e.angle) * 5 + Math.cos(a) * r, y: at.y + Math.sin(a) * r * 0.6 }; };
+      c.save(); c.globalAlpha *= 1 - t * 0.75;
+      for (let i = 0; i < 8 && (i + 1) / 8 <= sweep + 0.01; i++) {
+        const a = point(i / 8), b = point((i + 1) / 8), lead = (i + 1) / 8 > sweep - 0.25;
+        line(c, a, b, '#2a223088', 5);
+        line(c, a, b, lead ? '#fffaf0' : e.color, 3);
+      }
+      c.restore();
+    },
+    // assassin: two quick crossing cuts in red
+    rend(game, e, t) {
+      const c = game.ctx, at = game.screen(e.to, 13), grow = Math.min(1, t * 2.2);
+      c.save(); c.globalAlpha *= 1 - t * 0.7;
+      for (const turn of [0.8, -0.8]) {
+        const a = e.angle + Math.PI / 2 + turn, r = 10 * grow;
+        line(c, { x: at.x - Math.cos(a) * r, y: at.y - Math.sin(a) * r * 0.7 }, { x: at.x + Math.cos(a) * r, y: at.y + Math.sin(a) * r * 0.7 }, e.color, 2);
+      }
+      if (t > 0.3) for (let i = 0; i < 3; i++) px(c, at.x + (i - 1) * 4, at.y + 3 + t * 9 + i % 2 * 2, 2, '#b8323e');
+      c.restore();
+    },
+    // shield bash: a shock ring and a flash on the struck side
+    bash(game, e, t) {
+      const c = game.ctx, at = game.screen(e.to, 8), r = 5 + t * 13;
+      c.save(); c.globalAlpha *= 1 - t;
+      art.ellipse(c, at.x, at.y, r, r * 0.55, null, '#f6e3b8');
+      art.ellipse(c, at.x, at.y, r * 0.6, r * 0.33, null, e.color);
+      for (let i = 0; i < 4; i++) { const a = e.angle - 0.9 + i * 0.6; px(c, at.x + Math.cos(a) * r, at.y + Math.sin(a) * r * 0.55, 2, '#fffaf0'); }
+      c.restore();
+    },
+    // an arrow strike: a white flash, then a few sparks thrown back along the shot
+    spark(game, e, t) {
+      const c = game.ctx, at = game.screen(e.to, 12);
+      c.save(); c.globalAlpha *= 1 - t;
+      if (t < 0.35) px(c, at.x, at.y, 5, '#fffaf0');
+      for (let i = 0; i < 5; i++) {
+        const a = e.angle + Math.PI + (i - 2) * 0.55, r = 3 + t * 10;
+        px(c, at.x + Math.cos(a) * r, at.y + Math.sin(a) * r * 0.7 - t * 3, 2, i % 2 ? e.color : '#ffe8a8');
+      }
+      c.restore();
+    },
+    // a tower bolt or a shot at a nest: an arrow crossing quickly from shooter to target
+    dart(game, e, t) {
+      const c = game.ctx, from = game.screen(e.from, 26), to = game.screen(e.to, 12);
+      if (t < 0.8) {
+        const k = t / 0.8, head = lerp(from, to, k), tail = lerp(from, to, Math.max(0, k - 0.12));
+        head.y -= Math.sin(k * Math.PI) * 6; tail.y -= Math.sin(Math.max(0, k - 0.12) * Math.PI) * 6;
+        arrowSprite(c, tail, head, e.color);
+      } else STRIKES.spark(game, e, (t - 0.8) / 0.2);
+    },
+    // dark flame: a violet orb with a tail, bursting on the target
+    hex(game, e, t) {
+      const c = game.ctx, from = game.screen(e.from, 22), to = game.screen(e.to, 13);
+      if (t < 0.55) {
+        const k = t / 0.55, head = lerp(from, to, k), tail = lerp(from, to, Math.max(0, k - 0.25));
+        line(c, tail, head, '#6c3fae', 3);
+        px(c, head.x, head.y, 6, '#7d4cc4'); px(c, head.x, head.y, 3, '#f0dcff');
+      } else {
+        const k = (t - 0.55) / 0.45, r = 4 + k * 14;
+        c.save(); c.globalAlpha *= 1 - k;
+        art.ellipse(c, to.x, to.y, r, r * 0.6, '#a776ed30', e.color);
+        for (let i = 0; i < 6; i++) { const a = i * 1.05 + k; px(c, to.x + Math.cos(a) * r, to.y + Math.sin(a) * r * 0.6, 2, '#e6d0ff'); }
+        c.restore();
+      }
+    },
+    // dark flame leaping on to nearby monsters: a jagged violet arc
+    chain(game, e, t) {
+      const c = game.ctx, from = game.screen(e.from, 13), to = game.screen(e.to, 12);
+      const dx = to.x - from.x, dy = to.y - from.y, d = Math.hypot(dx, dy) || 1, nx = -dy / d, ny = dx / d;
+      const pts = [0, 0.33, 0.66, 1].map((k, i) => ({ x: from.x + dx * k + nx * (i % 3 ? (i % 2 ? 4 : -4) : 0), y: from.y + dy * k + ny * (i % 3 ? (i % 2 ? 4 : -4) : 0) }));
+      c.save(); c.globalAlpha *= 1 - t;
+      for (let i = 0; i < 3; i++) line(c, pts[i], pts[i + 1], e.color, 2);
+      c.restore();
+    },
+    // a scatter-bow pellet streaking to its target
+    pellet(game, e, t) {
+      const c = game.ctx, from = game.screen(e.from, 20), to = game.screen(e.to, 12);
+      const head = lerp(from, to, Math.min(1, t * 1.6)), tail = lerp(from, to, Math.max(0, t * 1.6 - 0.35));
+      if (t * 1.6 < 1) { line(c, tail, head, e.color, 2); px(c, head.x, head.y, 2, '#fffaf0'); }
+      else STRIKES.spark(game, e, (t * 1.6 - 1) / 0.6);
+    },
+    // the scatter-bow's muzzle: a short fan of flame from the bow
+    blast(game, e, t) {
+      const c = game.ctx, from = game.screen(e.from, 20);
+      c.save(); c.globalAlpha *= 1 - t;
+      for (const turn of [-0.32, 0, 0.32]) {
+        const a = e.angle + turn, r = 8 + t * 10;
+        line(c, { x: from.x + Math.cos(a) * 6, y: from.y + Math.sin(a) * 4 }, { x: from.x + Math.cos(a) * r, y: from.y + Math.sin(a) * r * 0.65 }, turn ? e.color : '#fffaf0', 2);
+      }
+      c.restore();
+    }
+  };
+
   function drawSiegeStone(game, effect) {
     const c = game.ctx, start = game.screen(effect.from, 53), end = game.screen(effect.to, 4);
     function arc(t) {
@@ -879,7 +1001,7 @@
           c.restore();
         } else art.cave(c, p, { destroyed: n.hp <= 0, alarm: n.alert, clock: game.clock });
         const state = n.hp <= 0 ? (n.minor ? '已摧毁' : '修复中') : (game.coreDefended(n) ? '核心受保护' : '核心暴露') + ' · ' + Math.ceil(n.hp);
-        caption(game, p, (n.minor ? '小型魔窟' : ['裂岩魔窟', '暮翼魔窟', '腐冠魔窟'][n.id - 1]) + ' · ' + state, '#e4af9c', n.minor ? 64 : 96);
+        caption(game, p, (n.minor ? '小型魔窟' : ['裂岩魔窟', '暮翼魔窟', '腐冠魔窟'][game.bossProfile ? threats.BOSSES.indexOf(game.bossProfile(n)) : n.id - 1]) + ' · ' + state, '#e4af9c', n.minor ? 64 : 96);
       });
     }
     for (const nest of game.satelliteNests) if (game.exploration.has(nest) && distance(nest, game.player) < 1080) {
@@ -896,7 +1018,7 @@
         c.globalAlpha = building ? 0.52 : 1;
         art.farmhouse(c, p, farm.rank);
         c.globalAlpha = 1;
-        if (building) caption(game, p, '搭建农舍 · ' + Math.ceil(farm.buildLeft) + ' 秒' + (game.touchMode ? '' : ' · C 取消'), GOLD, 58);
+        if (building) caption(game, p, '搭建农舍 · ' + Math.ceil(farm.buildLeft) + ' 秒' + (game.touchMode ? '' : ' · 靠近按 F 取消'), GOLD, 58);
         else if (interaction?.kind === 'farm' && interaction.site === farm) caption(game, p, interaction.label, GOLD, 58);
       }, 32);
     }
@@ -961,8 +1083,7 @@
         art.rect(c, p.x - 15, p.y - 54, 30 * clamp(tower.hp / tower.maxHp, 0, 1), 3, '#edbb83');
       }
     }, 34);
-    if (game.siegeCart) add(game.siegeCart, p => {
-      const cart = game.siegeCart;
+    for (const cart of game.siegeCarts) add(cart, p => {
       art.siegeCart(c, p, cart, game.clock);
       caption(game, p, (cart.rank || 1) + ' 级攻城车', GOLD, 92);
       if (cart.hp < cart.maxHp) {
@@ -1092,8 +1213,10 @@
     for (const zone of game.raid?.impact?.zones || []) raidZone(game, zone, true);
     const barrage = game.raid?.barrage;
     if (barrage && game.exploration.has(barrage)) circle(game, barrage, barrage.size, '#efae69', '#efae6936');
-    const blast = !game.raid && game.siegeCart?.blast;
-    if (blast && game.exploration.has(blast)) circle(game, blast, blast.size, '#efae69', '#efae6936');
+    for (const cart of game.raid ? [] : game.siegeCarts) {
+      const blast = cart.blast;
+      if (blast && game.exploration.has(blast)) circle(game, blast, blast.size, '#efae69', '#efae6936');
+    }
     const rally = game.raid?.rally;
     if (rally?.time > 0) circle(game, rally, 22, '#dddb9b', '#afa75d4a');
     for (const { zone, spell } of visibleSpells) {
@@ -1101,6 +1224,7 @@
       else if (zone.key === 'KeyQ') drawLightning(game, zone, spell);
     }
     for (const shot of game.shots) if (game.exploration.has(shot)) {
+      if (shot.arrow) { drawArrow(game, shot); continue; }
       const height = (shot.wallPass === undefined ? 20 : 35) + (shot.mounted ? 40 * clamp((shot.life - 0.6) / 0.15, 0, 1) : 0);
       const p = game.screen(shot, height);
       const tail = game.screen({ x: shot.x - shot.vx * 0.027, y: shot.y - shot.vy * 0.027 }, height);
@@ -1114,6 +1238,7 @@
     for (const effect of game.effects) {
       if (!game.exploration.has(effect.from) || !game.exploration.has(effect.to)) continue;
       if (effect.kind === 'stone') drawSiegeStone(game, effect);
+      else if (effect.kind && STRIKES[effect.kind]) STRIKES[effect.kind](game, effect, clamp(1 - effect.life / effect.duration, 0, 1));
       else line(c, game.screen(effect.from, 18), game.screen(effect.to, 11), effect.color, 2);
     }
     lighting(game, visibleSpells);

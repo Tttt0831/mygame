@@ -53,7 +53,7 @@
       setup(game) { addResidents(game, 'builder', 'resident', 'archer'); },
       progress: game => game.camp.level >= 1 && [...game.farms.values()].some(farm => farm.buildLeft === 0),
       hint(game) {
-        if (!game.camp.level) return ['在篝火旁按 R 或点「升级营地」，花 14 金升到一级。', '金币来自狩猎、清理树石和农舍。升级会解锁新建筑。'];
+        if (!game.camp.level) return ['在篝火旁按 B 打开营地面板，在「升阶」页点「升级营地」，花 14 金升到一级。', '金币来自狩猎、清理树石和农舍。升级会解锁新建筑。'];
         if (!game.workshops.has('farmer')) return ['按 B 打开营地面板，在「工坊」页点农具棚，它会在固定位置开工。', '建筑工人会执行施工，接着在农具棚买一把锄头。'];
         return ['在「施工」页选「农舍」，左键点空地放下 2×2 的农舍，建筑工人会去搭建。', '新农民转职时会自动进入农舍选址。农民攒满 10 金就回营交钱，靠近农舍可花金币升阶。'];
       }
@@ -131,12 +131,12 @@
       },
       hint(game, lesson) {
         if (lesson.crystals) return ['跟随金色标记，走近地上的紫色魔晶。', '靠近就会自动收取，魔晶余额显示在屏幕上方。'];
-        if (!game.staffAwake) return [`回到篝火旁点底栏「法术」，花 ${STAFF_AWAKEN_COST} 魔晶唤醒法杖。`, '正式战役也可以拾取怪物掉落的魔晶。'];
+        if (!game.staffAwake) return [`回到篝火旁按 R 或点底栏「法杖与法术」，花 ${STAFF_AWAKEN_COST} 魔晶唤醒法杖。`, '正式战役也可以拾取怪物掉落的魔晶。'];
         if (!lesson.quickShot) return ['按下左键、空格或触屏攻击按钮即可发射，按住可连射。', '空格和触屏按钮会辅助瞄准附近怪物。'];
         if (!game.learnedSpells.KeyQ || !game.learnedSpells.KeyE) {
-          return ['回篝火旁打开「法术」，用魔晶学习落雷和旋风。', '正式战役也可在三级营地用魔晶建修道院，培养牧师。'];
+          return ['按 R 打开技能面板，用魔晶学习落雷和旋风。', '正式战役也可在三级营地用魔晶建修道院，培养牧师。'];
         }
-        return ['瞄准已探索的空地，分别按 Q 落雷、E 旋风或点底栏按钮。', '每次施放消耗 2 枚魔晶。旋风能聚怪，白昼在篝火旁可为 Q、E 换上已学法术。'];
+        return ['瞄准已探索的空地，分别按 Q 落雷、E 旋风或点底栏按钮。', '每次施放消耗 2 枚魔晶。旋风能聚怪，随时按 R 可为 Q、E 换上已学法术。'];
       }
     },
     {

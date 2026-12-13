@@ -21,8 +21,16 @@
   const MAINTENANCE_RESERVE = 10;
   const STAFF_TARGET_MAX = 20;
 
+  // several siege carts can be built (2026-12-13, was one); they share one refit rank
+  const SIEGE_MAX = 3;
+
   class Settlement extends root.LongNightSimulation {
     get territory() { return TERRITORY[this.camp.level]; }
+
+    // `siegeCart` still names the first cart, for older saves and callers that expect a single one
+    get siegeCart() { return this.siegeCarts?.[0] || null; }
+    set siegeCart(cart) { this.siegeCarts = cart ? [cart] : []; }
+    get siegeRank() { return Math.max(this.siegeLevel || 1, ...(this.siegeCarts || []).map(cart => cart.rank || 1)); }
 
     get farmPlotShortage() {
       return this.residents.filter(p => p.role === 'farmer' && p.hp > 0 && p.arrived).length - this.farms.size;
@@ -123,6 +131,7 @@
 
     workshopLock(kind) {
       const rule = WORKSHOPS[kind];
+      if (this.stage?.lockedWorkshops?.includes(kind)) return '本章暂未开放';
       if (this.camp.level < rule.level) return rule.level + ' 级营地解锁';
       if (rule.needsRelic && !this.parts.explore) return '先将引龙古符带回营地';
       return null;
@@ -151,7 +160,7 @@
       if (kind === 'field') return this.inspectField(point);
       const at = center(i);
       if (!this.exploration.has(at)) return invalid('该地块尚未探索');
-      if (this.planAt(i)) return invalid('已有施工规划，按 C 取消');
+      if (this.planAt(i)) return invalid('已有施工规划，右键可取消');
       const reserved = !workshop && kind !== 'bank' && this.reservedFor(i);
       if (reserved) return invalid('这里预留给' + BUILDING_NAMES[reserved]);
       if (!rule || this.camp.level < rule.level) return invalid('营地等级不足');
@@ -165,7 +174,9 @@
         if (this.workshops.has(kind)) return invalid('工坊已建成');
         if ([...this.plans.values()].some(p => p.kind === kind)) return invalid('这种工坊已安排施工');
       }
-      if (kind === 'siege' && (this.siegeCart || [...this.plans.values()].some(p => p.kind === 'siege'))) return invalid('已有一辆攻城车');
+      if (kind === 'siege' && this.siegeCarts.length + [...this.plans.values()].filter(p => p.kind === 'siege').length >= SIEGE_MAX) {
+        return invalid('攻城车最多 ' + SIEGE_MAX + ' 辆');
+      }
       const wall = this.walls.get(i), field = this.farms.get(i);
       if (wall?.temporary) return invalid('临壁会自行消散');
       let tiles, targetRank;
@@ -403,10 +414,10 @@
         this.refundPlan(job);
         this.plans.delete(job.cell);
         if (job.kind === 'farm') this.notice('已取消农舍升级并退还金币');
-        return;
+        return true;
       }
       const farm = this.farmAt(i);
-      if (!(farm?.buildLeft > 0)) return;
+      if (!(farm?.buildLeft > 0)) return false;
       this.farms.delete(farm.cell);
       for (const tile of this.square(farm.cell, FARM_SIZE)) this.farmTiles.delete(tile);
       for (const tile of farm.clearedBrush || []) this.map.brush.add(tile);
@@ -414,6 +425,7 @@
       if (farmer) farmer.farmSearchAt = 0;
       this.farmPlotAsked = Math.max(0, this.farmPlotShortage);
       this.notice('已取消农舍施工');
+      return true;
     }
 
     selectWorkshop(kind) {
@@ -544,6 +556,7 @@
     inspectWorkshopUpgrade(kind) {
       const rule = WORKSHOP_UPGRADES[kind];
       if (!rule) return { problem: '没有这种升级' };
+      if (this.stage?.upgrades && !this.stage.upgrades.includes(kind)) return { problem: '本章暂未开放' };
       if (this.camp.level < rule.level) return { problem: rule.level + ' 级营地解锁' };
       const shop = this.workshops.get(rule.role);
       if (!shop) return { problem: '需要先建好' + WORKSHOPS[rule.role].name };
@@ -556,9 +569,8 @@
 
     // ---- siege cart upgrades: done on the spot while the cart is parked at the camp ----
     inspectSiegeUpgrade() {
-      const cart = this.siegeCart;
-      if (!cart) return { problem: '先造一辆攻城车' };
-      const rank = (cart.rank || 1) + 1, rule = SIEGE_RANKS[rank];
+      if (!this.siegeCarts.length) return { problem: '先造一辆攻城车' };
+      const rank = this.siegeRank + 1, rule = SIEGE_RANKS[rank];
       if (!rule) return { problem: '攻城车已升至三级' };
       if (this.camp.level < rule.level) return { problem: rule.level + ' 级营地解锁', rank, cost: rule.price };
       if (this.raid) return { problem: '攻城车随远征在外，回营后再改装', rank, cost: rule.price };
@@ -569,11 +581,14 @@
     upgradeSiege() {
       const { rank, cost, problem } = this.inspectSiegeUpgrade();
       if (problem) return this.notice(problem);
-      const cart = this.siegeCart, hp = SIEGE_RANKS[rank].hp;
+      const hp = SIEGE_RANKS[rank].hp;
       this.coins -= cost;
-      cart.hp = Math.min(hp, cart.hp + hp - cart.maxHp);
-      Object.assign(cart, { rank, maxHp: hp });
-      this.notice('攻城车已改装为 ' + rank + ' 级 · 伤害与范围提升');
+      this.siegeLevel = rank;
+      for (const cart of this.siegeCarts) {
+        cart.hp = Math.min(hp, cart.hp + hp - cart.maxHp);
+        Object.assign(cart, { rank, maxHp: hp });
+      }
+      this.notice((this.siegeCarts.length > 1 ? '全部攻城车' : '攻城车') + '已改装为 ' + rank + ' 级 · 伤害与范围提升');
     }
 
     planWorkshopUpgrade(kind) {
@@ -585,6 +600,7 @@
     upgrade() {
       if (!this.nearCamp) return this.notice('回到篝火旁升级营地');
       if (this.camp.level === MAX_CAMP_LEVEL) return this.repairCamp();
+      if (this.camp.level >= (this.campCap || MAX_CAMP_LEVEL)) return this.notice('本章营地最高 ' + this.campCap + ' 级');
       const price = CAMP_UPGRADE_COSTS[this.camp.level];
       if (this.coins < price) return this.notice('需要 ' + price + ' 金币');
       this.coins -= price;
@@ -611,7 +627,7 @@
 
     moveOutOfWalls(added) {
       if (!added.length) return;
-      for (const actor of [this.player, ...this.residents, ...this.enemies, this.siegeCart, ...this.herds.map(h => h.animal)]) {
+      for (const actor of [this.player, ...this.residents, ...this.enemies, ...this.siegeCarts, ...this.herds.map(h => h.animal)]) {
         if (!actor || actor.hp <= 0 || !added.some(i => overlaps(actor, 13, i))) continue;
         const friendly = this.friendlyMovement(actor);
         if (this.nav.open(actor.x, actor.y, 13, friendly)) continue;
@@ -724,7 +740,10 @@
           this.towers.set(i, { ...center(i), rank: 1, cooldown: 0, hp, maxHp: hp, garrison: residentRecord(archer) });
           this.claimed.add(i);
         }
-      } else if (kind === 'siege') this.siegeCart = { ...center(i), cooldown: 0, rank: 1, hp: SIEGE_RANKS[1].hp, maxHp: SIEGE_RANKS[1].hp };
+      } else if (kind === 'siege') {
+        const rank = this.siegeRank, hp = SIEGE_RANKS[rank].hp;
+        this.siegeCarts.push({ ...center(i), cooldown: 0, rank, hp, maxHp: hp });
+      }
       if (kind !== 'clear') this.map.brush.delete(i);
       this.plans.delete(i);
       if (!job.auto) this.notice((WORKSHOPS[kind] || PLANS[kind]).name + '已完工');
@@ -904,7 +923,7 @@
       Object.assign(order, { job, spot, nav: this.nav.version, planCount: this.plans.size, stuck: 0 });
     }
 
-    travelToWork(person, tile, dt) {
+    travelToWork(person, tile, dt, speed = 115) {
       const from = cell(person.x, person.y);
       let target = center(tile);
       if (from !== tile) {
@@ -916,7 +935,7 @@
         if (Math.abs(next - from) === 1 && Math.abs(person.y - middle.y) > 1) target = { x: person.x, y: middle.y };
         if (Math.abs(next - from) === COLS && Math.abs(person.x - middle.x) > 1) target = { x: middle.x, y: person.y };
       }
-      this.travel(person, target, 115, dt);
+      this.travel(person, target, speed, dt);
       return person.walking;
     }
 

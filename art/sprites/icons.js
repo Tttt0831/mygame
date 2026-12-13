@@ -25,7 +25,15 @@
     seal: ['...LLLL...', '..LGGGGL..', '.LGGLLGGL.', '.LGLGGLGL.', '.LGLGGLGL.', '..LGLLGL..', '...LLLL...', '..GGHHGG..', '..G.H..G..', '..H....H..'],
     rune: ['...LLLL...', '..LLGGL...', '..LGHGL...', '.LGHLGGL..', '.LGLLLGL..', '.LGHLHGL..', '.LGGLGGL..', '..LGGGL...', '..HHHHH...', '..........'],
     signal: ['...L......', '...LLLLLL.', '...LGGGGL.', '...LLLLL..', '...LGG....', '...L......', '...L......', '...L......', '..HHH.....', '..........'],
-    hand: ['....LL....', '...LGGL...', '..LGGLGLL.', 'LGGGLGGLG.', 'LGGGGGGGG.', '.LGGGGGGL.', '.LGGGGGGL.', '..LGGGGL..', '...HHHH...', '..........']
+    hand: ['....LL....', '...LGGL...', '..LGGLGLL.', 'LGGGLGGLG.', 'LGGGGGGGG.', '.LGGGGGGL.', '.LGGGGGGL.', '..LGGGGL..', '...HHHH...', '..........'],
+    // spell icons for the king's skill bar (2026-12-13)
+    bolt: ['......LL..', '.....LL...', '....LLG...', '...LLLLL..', '....GLL...', '....LL....', '...LG.....', '..LG......', '.LG.......', 'H.........'],
+    whirl: ['LLLLLLLLL.', '.GGGGGGG..', '..LLLLLL..', '...GGGG...', '...LLLL...', '....GGG...', '....LL....', '...GG.....', '...L......', '..H.......'],
+    flame: ['....L.....', '...LL.....', '...LLL.L..', '..LLGLLL..', '..LGGGLL..', '.LLGHGGL..', '.LGGHHGL..', '.LGHHHGL..', '..LGGGL...', '...LLL....'],
+    bounty: ['...LLLL...', '..LGGGGL..', '.LGLLLLGL.', '.LGLGGLGL.', '.LGLLLLGL.', '..LGGGGL..', '...LLLL...', '.LLLLLLLL.', '.GGGGGGGG.', '.HHHHHHHH.'],
+    halo: ['..LLLLLL..', '.L......L.', '..LLLLLL..', '....GG....', '...GGGG...', '..GGGGGG..', '.G.GGGG.G.', '...GGGG...', '...G..G...', '..HH..HH..'],
+    sprout: ['....LL....', '..LLGL....', '.LGGL..LL.', '..L..LLGL.', '....LGGL..', '....GL....', '....G.....', '....G.....', '..HHHHH...', '.HHHHHHH..'],
+    star: ['....L.....', '....L.....', '...LGL....', 'LLLGGGLLL.', '.LGGGGGL..', '..LGGGL...', '..LGLGL...', '.LGH.HGL..', '.LH...HL..', '..........']
   };
 
   function icon(c, name, x, y, scale, colors = ['#f3dba2', '#b98b56', '#654a38']) {

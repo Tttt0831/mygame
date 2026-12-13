@@ -1,6 +1,38 @@
 # Claude Code 进度
 
-## 当前 · 2026-12-11（北京时间）
+## 当前 · 2026-12-13（北京时间）
+
+- **征途地图（12-13 用户提出，已完成）**：新增 `src/ui/campaign-map.js`（`LongNightAtlas`，`index.html` 与 `tests/realm.html` 已引入，**Sites 打包要带上这个新文件**）。新战役 `restart`、过关 `depart` 后 `showCampaignMap()` 进入 `state: 'campaign'`；`beginChapter()`（出征 / Enter）开打，`leaveCampaignMap()`（Esc / 主菜单）存档回主菜单；暂停菜单「进度地图」开 `modal: 'atlas'`。`STORY_STAGES` 加 `brief/news/threat` 文案。`view.js` 导出 `parts.button`、存档槽显示「征途地图」。测试新增 3 项并改 4 处开局流程，软/严格各 548 项通过；截图看过第 1、4 章地图与暂停菜单。
+
+- **主线 10 章（12-13 用户定，已完成，仅本地未提交）**，13:46 北京时间。前 4 章逐章解锁、第 5 章全开、6–10 章加难度；用户没回复的细节按默认：每章从篝火重开、第一关保留法术/银行、第 2 章只要求撑过血月。
+  - `rules.js` `STORY_STAGES` 1–10（`title`/`campMax`/`upgrades`/`lockedWorkshops`/`locked` 怪物/`raidScale`/`hp`/`damage`/`caveBoss`/`goal`/`goalText`/`hint`）、`STORY_CHAPTERS = 10`。`realm.js`：`maxChapter`（主线 10、旧档 3）、`bossProfile(nest)`（按章指定主巢首领，`spawnBoss`/`wakeNest`/`expedition.awakenBoss`/`world-view` 名称都走它）、`stageGoalMet()`（bloodMoon：第 6 日白天；relicCave：古符 + `caveFelled`；battle：暮巢心核）、`stageProgress()`、开章提示。`destroyNest` 记 `caveFelled`（存档）。`threats.makeEnemy` 把本章未登场的怪换成巡夜怪（夜蝠换游猎怪），生命/伤害乘 `stage.hp/damage`；`spawnCyclops` 本章锁定时不出、血量乘倍率；决战首领 `bossHealth` 乘倍率。`settlement` 升阶白名单与工坊锁。`view` 第 N/10 章、顶栏目标 + 进度（仅前 4 章）、引导提示。
+  - 测试新增 10 项（第 2–5、10 章的解锁、怪物替换、过关条件、倍率、第 10 章通关），改 2 项旧用例。软模式 545 通过；严格模式一次在「警戒圈外施法会惊动守卫和咒祭者」随机地图失败，连跑两次 545 全过（站位依赖随机地形，与本轮无关）。截图看过第 3 章顶栏。`GAME_DESIGN.md` 主线章节表、`README.md` 已同步。
+  - 下一步：用户试玩各章难度与时长；2–4 章没有实测通关时长。
+
+- **主线第一关（12-13 用户提出，已完成，仅本地未提交）**，13:30 北京时间。用户定：替换战役第 1 章；第一关不开放任何职业升阶；小型魔窟每晚派少量怪；保留建筑师/城墙、农民/农舍、法杖法术、黑马/富商/银行。
+  - `rules.js` `STORY_STAGES[1] = { campMax: 2, upgrades: false, lairOnly: true, bossHp: 500, raidScale: 0.5, goal, hint }`。`realm.js`：`story` 标记（`selectSaveSlot` 新建战役时置 true，存档保存；旧档/教学没有 → 旧玩法）、`stage`/`campCap` getter、`keepSingleLair()`（只留一座小型魔窟，删孢囊小巢）、`regionLayout` 第一关强制角落地图、`raidFronts` 第一关含魔窟、夜袭/血月数量 ×0.5、不扩散孢囊、不派血月巨人、`spawnBoss` 魔窟首领 500 血、首领倒下 4 秒后 `completeStage()`（存活居民 + 弓塔驻守进 `safe`，`clearedStage` 存档）。`settlement.js` 营地上限与「本章暂未开放」。`view.js` 顶栏「本章目标」、引导提示、升阶行「营地已满级 / 本章最高 2 级」、安全营地「第 N 章完成」。
+  - 测试：主测试点「新建战役」后先验证进入第一关，再 `story = false` 重开回完整玩法；新增第一关 11 项（单魔窟、2 级上限、升阶禁用、首夜 3 只、血月无巨人、500 血巨人、过关进安全营地、存档、第 2 章恢复、旧战役不变）。软/严格各 535 项通过。截图看过第一关顶栏。
+  - 下一步：等用户试玩第一关难度；第 2、3 章的解锁内容待用户设计。
+
+- **操作简化 + 技能面板独立（12-13 用户采纳，已完成，仅本地未提交）**，13:19 北京时间。
+  - ① 部队指令统一：`realm.js` `canIssueOrders`（原 `canIssueNightOrders`，去掉「夜里」条件）、`defending` 改为 getter（白天有指令即为真，不再存档；旧档 `defending` 读成篝火处指令）。右键白天也能设守位，`workOrDefend` 白天有指令时战士/弓箭手/牧师走 `holdNightPost`；指令入夜保留、天亮撤销（`changePhase` 只在白天清）。V：有指令撤回；无指令向国王集合，国王在营外则回营防守；决战中 V 改为向国王 `regroup`，撤退改用 T（`cancelRaid`）。白天按 V 不再中止普通远征。顶栏白天也显示「集合/撤回 + 选位」，决战显示「全队集结」。
+  - ② Q/E 鼠标在地图上时本来就直接对准鼠标施放（之前回复说要再点地面是我说错了），补了测试。
+  - ③ 去掉 H、C 键；建造模式右键施工地块调用 `cancelPlan`（现返回是否取消），右键空地才退出。R 改为 `openSkills()`（再按 R 关闭），底栏「升级营地」换成「技能」按钮；营地升级挪到 B 面板「升阶」第 6 行（原「法杖与法术」行，图标换篝火，满级时可修复）。研习、升阶、装备法术和强化法杖不再要求篝火旁/白天；唤醒法杖仍需篝火旁。教程第 2、7 课提示同步。
+  - 测试：改写白天 V、普通远征撤退（改 `cancelRaid`）、决战 V/T、C 键取消农舍、远离篝火升阶、夜里换法术 6 处；新增 H 键无效、白天右键驻守、入夜保留/天亮撤回、R 面板与底栏、按 E 直接施放、升阶页升级营地。软/严格模式各 523 项通过。截图看过底栏「技能」、升阶页、技能面板。README 按键表与 `GAME_DESIGN.md`（部队指令、农舍/施工取消、营地升级、法术研习、远征撤退）已同步。
+  - 右键闪退排查：8 种状态下狂点/拖动右键无报错、无跳转，判断是浏览器鼠标手势（右键拖动=后退/关标签页），已请用户在 Edge 关掉鼠标手势确认。
+
+- **封面按钮像素化（12-13 用户提出，已完成，仅本地未提交）**，12:50 北京时间。`view.js` `plaque()` 改为 2 像素网格：阶梯切角、粗黑描边、斜面亮边/暗边、3×3 铆钉、悬停时的像素箭头；标题用 `art.pixelText`（11 号 ×2，字重 500、阈值 100；13:00 用户嫌大，由 13/12 号缩小），备注用 11 号 ×1 无描边（字重 400、阈值 90）——字重 900 在这个尺寸会把「战」「档」「课」的笔画糊在一起。`typography.js` 的 `pixelText` 新增 `threshold` 选项（默认 118，进缓存键），`outline: null` 时不描边。软模式 518 项通过，截图核对过封面两种按钮和悬停状态。
+
+- **试玩后六项调整（12-13 用户提出，已完成，仅本地未提交）**，12:35 北京时间。
+  - ① 战斗数值：`rules.js` 新增 `COMBAT` / `fighterDamage` / `fighterCooldown`；高级弓箭手 12 血、2 伤、0.8 秒（`promotionHp: 7`），重装战士 34 血、5 伤、0.6 秒（`promotionHp: 14`）；丛林猎手 16 血、每箭 3、0.75 秒；霰弹 18 血、近 6 远 3、1.3 秒；盾卫 64 血、4 伤、受伤 ×0.6；刺客 32 血、7 伤、0.5 秒；黑魔导师 20 血、10 + 溅射 4、2 秒；护佑牧师 20 血。基础弓箭手/战士不变。`simulation.strike`、`realm.strike`/`shoot`/`hurt`、远征打小巢都改读表。
+  - ② 特效：`simulation.loose()` 射出带 `arrow`/`flight`/`age` 的箭（打猎、射巢穴用 `cosmetic` 箭，只显示不判定），命中推 `spark`；`strikeEffect`/`strikeFx` 生成 `slash`/`bash`/`rend`/`spark`/`dart`/`hex`/`chain`/`pellet`/`blast`。`world-view.js` 的 `drawArrow`（低弧线、影子、尾迹）和 `STRIKES` 逐个绘制；弓塔改为 `dart`。`threats.shieldedArrow` 忽略装饰箭。
+  - ③ 技能栏：`view.js` 的 `skillSlot`（`style: 'skill'` 按钮，Q/E 两格：专属像素图标、冷却遮罩与秒数、阶数小方块、魔晶价格不足变红、未学变灰、选落点金角）；`icons.js` 新增 bolt/whirl/flame/bounty/halo/sprout/star，法术书列表也用这些图标（按钮支持 `iconColors`）。赏金猎人 `recovery: 0`，法术书显示「无冷却」。
+  - ④ 决战首领援军：`expedition.js` `SUMMON = { min: 3, max: 5 }`，每次召 3–5 只（原一整波 25–30 只），间隔与「场上 ≤9」条件不变。
+  - ④b 普通远征守卫（12:50 用户追加）：`rules.js` `RAID_GUARDS = { min: 1.5, max: 2 }` / `raidGuardCount(pressure)`，每次随机 1.5–2 倍压力并取整、至少 1 只，主巢和小型魔窟相同（原主巢 5 倍、小魔窟 3 倍；删掉 `MINOR_LAIR.expeditionGuards`）。第 6 日起主巢另派的独眼巨人算在总数里。第九天远征用例改为 2–3 只。软/严格各 518 项通过。
+  - ⑤ 攻城车与远征：`settlement.js` `SIEGE_MAX = 3`，`siegeCarts` 列表 + 兼容的 `siegeCart` 读写（指第一辆）、`siegeRank`/`siegeLevel` 共用改装等级，改装一次全体升级、新车按当前等级；`realm.updateArmy` 逐辆处理，留营分开停（第 2、3 辆停在篝火 46 外）；`save.js` 存 `siegeCarts`/`siegeLevel`，旧档单车迁移；`expedition`/`threats`/`world-view`/`view` 同步。新增 `realm.cancelRaid()`，T 键和底栏按钮在远征中变「取消远征」（返营途中显示「返营中」），走 `expedition.withdraw`。
+  - ⑥ 修道院：`recruitment.js` `RECRUIT = { daily: 4, escorted: 6, party: 3, pace: 150, check: 0.4 }`，不带护卫也能一趟顺路接三人；`settlement.travelToWork` 加速度参数；`realm.travel` 让随队难民走 95（自行回营仍 58）；可达判定按 80 速估时。
+  - 测试：改写 14 项旧数值用例，新增多车（建造、上限、分开停、毁一辆）、取消远征、箭矢飞行与命中火花、挥砍弧光、技能栏、数值表等 9 项。软模式 517 项连续两轮通过，严格模式 517 项通过。期间各偶发一次旧的随机地图失败（修道院地块被站位占住；远处空地测试点落在不可建格），重跑即过，与本轮无关。截图看过箭矢/各职业特效和技能栏（冷却、魔晶不足、未学、选落点四种状态）、法术书图标。
+  - 文档：`GAME_DESIGN.md`（招募节奏、战士行、新增战斗数值表、分支表、取消远征、决战援军、攻城车、赏金猎人、技能栏与攻击特效）和 `README.md` 已同步。
 
 - **怪物不重叠、动作、游猎怪腿、夜里不出墙（12-11 20:20 / 20:40 用户提出，已完成；22:35 与 Codex 的巢穴首领、血月攻营巨人、夜间领工具一起提交为 `ac3d210` 并推送 GitHub `main`，公开 Sites 尚未发布，需 Codex 重新发布）**，21:56 北京时间。
   - 怪物分离：`simulation.js` 新增 `separateEnemies()`（`updateEnemies` 每帧调用）。48 格网格，按体型半径互推（巡夜 13、游猎 15、破墙兽 22、巨人 25、首领 27，默认 12），重的推得少，蓄力/扑击/投掷/扎根时 ×4 质量；地面怪逐轴用 `nav.open(…, 9)` 防挤进墙；共线时按配对 ±0.35 弧度错开；夜蝠只和夜蝠互推。`travel()` 非友方进入路径点所在格就换下一个点（原来要贴到 1 单位内，两只怪抢同一点会卡死）。

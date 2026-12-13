@@ -4,8 +4,11 @@
   const { CanvasGame } = root.LastStand;
   const { project, unproject } = root.LastStandArena;
   const { WIDTH, SIZE, clamp, distance, center, cell, region, Navigation, Exploration } = root.LastStandMap;
-  const { ROLES, HOURS, TEAM_MAX, CAMP_RANGE, CAMP_ALERT, residentIdentity, nightPhase } = root.LongNightRules;
+  const { ROLES, HOURS, TEAM_MAX, CAMP_RANGE, CAMP_ALERT, residentIdentity, nightPhase, fighterDamage, fighterCooldown } = root.LongNightRules;
   const { angleTo, closest } = root.LongNightGeometry;
+  // a short hit effect for the renderer: slash, bash, spark, hex, pellet or dart; `duration` times its animation
+  const strikeEffect = (from, to, kind, color, life = kind === 'spark' ? 0.2 : kind === 'dart' ? 0.18 : 0.24) =>
+    ({ from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y }, kind, color, life, duration: life, angle: angleTo(from, to) });
   const PLAYER_RADIUS = 12;
 
   class Simulation extends CanvasGame {
@@ -245,6 +248,7 @@
     updateShots(dt) {
       this.shots = this.shots.filter(shot => {
         shot.life -= dt;
+        if (shot.age !== undefined) shot.age += dt;
         const steps = Math.max(1, Math.ceil(Math.hypot(shot.vx, shot.vy) * dt / 10));
         for (let i = 0; i < steps; i++) {
           shot.x += shot.vx * dt / steps;
@@ -259,24 +263,42 @@
     }
 
     hitShotActor(shot) {
+      if (shot.cosmetic) return false;
       const enemy = closest(shot, this.enemies, (e, d) => d < (e.hitRadius || 16) && e.hp > 0);
       if (!enemy) return false;
       this.hitEnemy(enemy, shot.damage || 1, shot.source, true, 'shot');
+      if (shot.arrow) this.effects.push(strikeEffect(shot, enemy, 'spark', shot.color));
       return true;
     }
 
     strike(person, target) {
       person.angle = angleTo(person, target);
-      person.cooldown = person.role === 'warrior' ? 0.7 : 1.0;
-      this.animate(person, person.role === 'archer' ? 'draw' : 'slash', 0.29);
-      if (person.role === 'archer' && target.speed) this.shoot(person, person.angle, 560, '#a8e5eb');
-      else if (target.speed) {
+      person.cooldown = fighterCooldown(person);
+      const archer = person.role === 'archer';
+      this.animate(person, archer ? 'draw' : 'slash', 0.29);
+      if (archer && target.speed) return this.loose(person, target, 560, '#a8e5eb');
+      if (archer) this.loose(person, target, 560, '#a8e5eb', true);
+      else this.effects.push(strikeEffect(person, target, person.specialty === 'shield' ? 'bash' : 'slash', '#ffe2b0'));
+      if (target.speed) {
         if (this.dodgeMelee?.(target)) return;
-        this.hitEnemy(target, 2 + (person.tier || 0), person);
+        this.hitEnemy(target, fighterDamage(person), person);
       }
-      else this.hitRaidTarget(target, (person.role === 'warrior' ? 2 : 1) + (person.tier || 0));
-      this.effects.push({ from: { x: person.x, y: person.y }, to: { x: target.x, y: target.y }, life: 0.16,
-        color: person.role === 'archer' ? '#a8e5eb' : '#ffd0a1' });
+      else this.hitRaidTarget(target, fighterDamage(person));
+    }
+
+    strikeFx(from, to, kind, color, life) { this.effects.push(strikeEffect(from, to, kind, color, life)); }
+
+    // an arrow from a bow: it flies in a low arc and shows on screen; `cosmetic` arrows only show a hit
+    // that is dealt at once (structures and nests)
+    loose(person, target, speed, color, cosmetic = false) {
+      const angle = angleTo(person, target);
+      this.shoot(person, angle, speed, color);
+      const shot = this.shots[this.shots.length - 1];
+      shot.arrow = true;
+      shot.flight = Math.max(0.05, distance(person, target) / speed);
+      shot.age = 0;
+      if (cosmetic) { shot.cosmetic = true; shot.life = shot.flight; }
+      return shot;
     }
 
     updateResidents(dt) {

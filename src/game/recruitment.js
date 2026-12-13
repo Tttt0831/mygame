@@ -6,6 +6,9 @@
   const { REFUGEE_COST, residentMaxHp, attackRange } = root.LongNightRules;
   // escorts (2026-12-11): warriors or archers, 0–2 of them as the player sets, from a level-3 camp on
   const ESCORT = { level: 3, max: 2, roles: ['warrior', 'archer'] };
+  // a quicker recruiting round (2026-12-13): 4 refugees a day alone and 6 with escorts (was 2 and 4),
+  // up to 3 brought back on one trip (was 2), a brisker walk and a check twice as often
+  const RECRUIT = { daily: 4, escorted: 6, party: 3, pace: 150, check: 0.4 };
   const threats = root.LastStandThreats;
   const nextCheck = new WeakMap();
 
@@ -63,7 +66,7 @@
   }
 
   function limit(game, group = trip(game)) {
-    return (group ? group.escorts.length : escorts(game).length) ? 4 : 2;
+    return (group ? group.escorts.length : escorts(game).length) ? RECRUIT.escorted : RECRUIT.daily;
   }
 
   function routeSteps(game, from, to) {
@@ -86,7 +89,7 @@
     const out = routeSteps(game, cell(from.x, from.y), site.cell);
     if (out < 0) return false;
     const back = routeSteps(game, site.cell, game.camp.cell);
-    return back >= 0 && (out + back) * SIZE / 55 + 16 < game.phaseLeft;
+    return back >= 0 && (out + back) * SIZE / 80 + 16 < game.phaseLeft;
   }
 
   function chooseSite(game, from, exclude = null) {
@@ -110,7 +113,7 @@
     }
     if (!order.enabled || game.coins < REFUGEE_COST || game.night || game.defending || game.clock < (nextCheck.get(order) || 0) ||
       (order.trip && order.trip.target === null)) return;
-    nextCheck.set(order, game.clock + 0.8);
+    nextCheck.set(order, game.clock + RECRUIT.check);
 
     if (order.trip) {
       const site = game.map.refugees.find(p => p.cell === group.target);
@@ -124,14 +127,14 @@
       if (!newcomer) return;
       order.count++;
       group.passengers.push(newcomer.id);
-      const next = group.escorts.length && group.passengers.length < 2 && order.count < limit(game, group) && game.coins >= REFUGEE_COST &&
+      const next = group.passengers.length < RECRUIT.party && order.count < limit(game, group) && game.coins >= REFUGEE_COST &&
         chooseSite(game, priest, site);
       group.target = next ? next.cell : null;
       return;
     }
 
     const guards = escorts(game, order);
-    if (order.count >= (guards.length ? 4 : 2)) return;
+    if (order.count >= (guards.length ? RECRUIT.escorted : RECRUIT.daily)) return;
     const priest = closest(game.camp, game.residents, p => p.role === 'priest' && p.specialty !== 'darkMage' && available(game, p));
     if (!priest) return;
     const site = chooseSite(game, priest);
@@ -152,10 +155,10 @@
     if (returning) {
       if (!game.night && travellers(game, group).some(p => distance(p, game.camp) > homeDistance + 70 && distance(p, person) > 70)) return true;
       if (homeDistance < 52) return !game.night;
-      game.travelToWork(person, game.camp.cell, dt);
+      game.travelToWork(person, game.camp.cell, dt, RECRUIT.pace);
     } else if (person === priest && group.escorts.every(id => distance(resident(game, id) || priest, priest) < 105) &&
-      travellers(game, group).every(p => distance(p, priest) < 86)) game.travelToWork(person, group.target, dt);
-    else if (person !== priest && distance(person, priest) > 47) game.travel(person, priest, 129, dt);
+      travellers(game, group).every(p => distance(p, priest) < 86)) game.travelToWork(person, group.target, dt, RECRUIT.pace);
+    else if (person !== priest && distance(person, priest) > 47) game.travel(person, priest, RECRUIT.pace + 20, dt);
     return true;
   }
 
@@ -165,15 +168,15 @@
     if (group.target === null) {
       if (distance(person, game.camp) < 48) return false;
       person.activity = '随队返营';
-      game.travelToWork(person, game.camp.cell, dt);
+      game.travelToWork(person, game.camp.cell, dt, RECRUIT.pace);
       return true;
     }
     const priest = resident(game, group.priest);
     if (!priest) return false;
     person.activity = '随队前进';
-    if (distance(person, priest) > 32) game.travelToWork(person, cell(priest.x, priest.y), dt);
+    if (distance(person, priest) > 32) game.travelToWork(person, cell(priest.x, priest.y), dt, RECRUIT.pace);
     return true;
   }
 
-  root.LongNightRecruitment = { ESCORT, board, ready, trip, member, passenger, limit, escorts, setGuards, update, step, follow };
+  root.LongNightRecruitment = { ESCORT, RECRUIT, board, ready, trip, member, passenger, limit, escorts, setGuards, update, step, follow };
 })(globalThis);

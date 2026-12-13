@@ -3,22 +3,43 @@
 
   const ROLES = {
     resident: { name: '居民', hp: 4 },
-    archer: { name: '弓箭手', hp: 5, cost: 5 },
-    // 2026-12-11: sturdier soldiers (was 14, +3 when promoted)
-    warrior: { name: '战士', hp: 20, cost: 6, promotionHp: 6 },
+    // 2026-12-13: promoted fighters are far sturdier (archer +7, was +3; warrior +14, was +6)
+    archer: { name: '弓箭手', hp: 5, cost: 5, promotionHp: 7 },
+    // 2026-12-11: sturdier soldiers (was 14)
+    warrior: { name: '战士', hp: 20, cost: 6, promotionHp: 14 },
     builder: { name: '建筑工人', hp: 5, cost: 4 },
     farmer: { name: '农民', hp: 5, cost: 4 },
     priest: { name: '牧师', hp: 9, cost: 6 }
   };
   const PROMOTION_HP = 3;
   const SPECIALTIES = {
-    hunter: { role: 'archer', name: '丛林猎手', hp: 9, cost: 18, range: 225, detail: '射程更远，每第三次攻击连射' },
-    scatter: { role: 'archer', name: '霰弹弩手', hp: 10, cost: 18, range: 118, detail: '近距离扇形攻击可同时命中多个敌人' },
-    shield: { role: 'warrior', name: '盾卫', hp: 42, cost: 22, range: 32, detail: '减免伤害，为附近的后排分担伤害' },
-    assassin: { role: 'warrior', name: '刺客', hp: 20, cost: 22, range: 37, detail: '快速接近后排，攻击附带流血' },
-    darkMage: { role: 'priest', name: '黑魔导师', hp: 13, cost: 8, range: 170, detail: '暗焰重创主目标并溅射附近怪物，优先攻击首领和咒祭者' },
-    ward: { role: 'priest', name: '护佑牧师', hp: 14, cost: 8, detail: '治疗并为两人施加护盾和短时攻击增益' }
+    hunter: { role: 'archer', name: '丛林猎手', hp: 16, cost: 18, range: 225, detail: '射程更远，每第三次攻击连射' },
+    scatter: { role: 'archer', name: '霰弹弩手', hp: 18, cost: 18, range: 118, detail: '近距离扇形攻击可同时命中多个敌人' },
+    shield: { role: 'warrior', name: '盾卫', hp: 64, cost: 22, range: 32, detail: '减免伤害，为附近的后排分担伤害' },
+    assassin: { role: 'warrior', name: '刺客', hp: 32, cost: 22, range: 37, detail: '快速接近后排，攻击附带流血' },
+    darkMage: { role: 'priest', name: '黑魔导师', hp: 20, cost: 8, range: 170, detail: '暗焰重创主目标并溅射附近怪物，优先攻击首领和咒祭者' },
+    ward: { role: 'priest', name: '护佑牧师', hp: 20, cost: 8, detail: '治疗并为两人施加护盾和短时攻击增益' }
   };
+  // how hard and how often fighters strike (2026-12-13: promoted and branch fighters hit far harder;
+  // was 1 / 2 for archers, 3 for promoted warriors, 1 per hunter arrow, 4 / 2 scatter, 4 assassin, 6 + 2 dark mage)
+  const COMBAT = {
+    archer: { damage: 1, promoted: 2, cooldown: 1, promotedCooldown: 0.8 },
+    warrior: { damage: 2, promoted: 5, cooldown: 0.7, promotedCooldown: 0.6 },
+    hunter: { damage: 3, cooldown: 0.75 },
+    scatter: { near: 6, far: 3, cooldown: 1.3 },
+    shield: { damage: 4, cooldown: 0.7, guard: 0.6 },
+    assassin: { damage: 7, cooldown: 0.5, bleed: 3 },
+    darkMage: { damage: 10, splash: 4, cooldown: 2 }
+  };
+  // guards an ordinary expedition meets at a lair: 1.5–2 times the monster pressure (2026-12-13,
+  // was 5 times for a main lair and 3 times for a small one)
+  const RAID_GUARDS = { min: 1.5, max: 2 };
+  const raidGuardCount = (pressure, roll = Math.random()) =>
+    Math.max(1, Math.round(pressure * (RAID_GUARDS.min + (RAID_GUARDS.max - RAID_GUARDS.min) * roll)));
+  const fighterDamage = person => COMBAT[person.specialty]?.damage ??
+    (COMBAT[person.role] ? COMBAT[person.role][person.tier ? 'promoted' : 'damage'] : 1);
+  const fighterCooldown = person => COMBAT[person.specialty]?.cooldown ??
+    (COMBAT[person.role] ? COMBAT[person.role][person.tier ? 'promotedCooldown' : 'cooldown'] : 1);
   const residentMaxHp = person => SPECIALTIES[person.specialty]?.hp ?? ((person.merchant ? 9 : ROLES[person.role].hp) + (person.tier ? ROLES[person.role].promotionHp ?? PROMOTION_HP : 0));
   const residentName = person => person.merchant ? '富商' : SPECIALTIES[person.specialty]?.name || ((person.tier ? '高级' : '') + ROLES[person.role].name);
   const GIVEN_NAMES = ['Alex', 'Rowan', 'Mira', 'Elias', 'Iris', 'Felix', 'Cora', 'Silas', 'Nora', 'Theo', 'Lyra', 'Finn',
@@ -138,10 +159,11 @@
       { cost: 12, half: 64, damage: 1.25, duration: 4.5, recovery: 14 },
       { cost: 18, half: 72, damage: 1.5, duration: 5, recovery: 13 }
     ] },
+    // the bounty has no cooldown (2026-12-13, was 75 seconds): crystals are the only limit
     bounty: { name: '赏金猎人', color: '#f5cd7a', ranks: [
-      { cost: 5, crystals: 5, gold: 8, recovery: 75 },
-      { cost: 8, crystals: 5, gold: 10, recovery: 75 },
-      { cost: 12, crystals: 5, gold: 12, recovery: 75 }
+      { cost: 5, crystals: 5, gold: 8, recovery: 0 },
+      { cost: 8, crystals: 5, gold: 10, recovery: 0 },
+      { cost: 12, crystals: 5, gold: 12, recovery: 0 }
     ] },
     blessing: { name: '神佑', color: '#ece79c', targeted: true, castCost: 2, ranks: [
       { cost: 9, radius: 90, heal: 2, bonus: 0.15, reduction: 0.2, duration: 5, recovery: 22 },
@@ -165,11 +187,40 @@
     ] }
   };
   const MAX_CHAPTER = 3;
+  // the story campaign: ten chapters (2026-12-13). Chapters 1–4 each open one more part of the realm and
+  // chapter 5 has everything; chapters 6–10 are the full game with tougher monsters and bigger raids.
+  //   campMax    highest camp level          upgrades  trade upgrades allowed (missing = all)
+  //   locked     monster kinds held back (swapped for plainer ones)   lockedWorkshops  workshops held back
+  //   raidScale  size of night raids and blood waves                  hp / damage  monster life and hits
+  //   caveBoss   which of the three bosses guards the main cave (index into the boss table)
+  //   goal       lairBoss · bloodMoon · relicCave · battle · evacuate (the dragon, as in the old campaign)
+  const STORY_CHAPTERS = 10;
+  const EARLY_MONSTERS = ['breaker', 'ash', 'priest', 'coffin', 'bat', 'cyclops'];
+  const STORY_STAGES = {
+    1: { title: '篝火初燃', brief: '王城陷落，国王带着残部在荒野边缘点起第一堆篝火。', news: '弓箭手、战士、建筑师、农民 · 城墙与农舍', threat: '巡夜怪、游猎怪',
+      campMax: 2, upgrades: [], lockedWorkshops: ['priest'], locked: EARLY_MONSTERS, lairOnly: true, bossHp: 500,
+      raidScale: 0.5, goal: 'lairBoss', goalText: '击败魔窟独眼巨人', hint: '按 T 远征小型魔窟，清掉守卫后击败独眼巨人' },
+    2: { title: '血月', brief: '第一次血月将至，营地必须挺过最漫长的一夜。', news: '弓塔、攻城车 · 木匠棚与猎弓工坊升阶', threat: '破墙兽、灰骨投手、独眼巨人',
+      campMax: 3, upgrades: ['builderUpgrade', 'archerUpgrade'], lockedWorkshops: ['priest'],
+      locked: ['priest', 'coffin', 'bat'], raidScale: 0.7, goal: 'bloodMoon', goalText: '撑过第一次血月',
+      hint: '加固城墙、造弓塔和攻城车，守住第 5 夜的血月' },
+    3: { title: '古符', brief: '引龙古符埋在旧神殿的废墟里，腐冠祭司守着附近的主巢。', news: '修道院与牧师 · 自动招募 · 兵营升阶', threat: '咒祭者、棺背怪',
+      campMax: 3, upgrades: ['builderUpgrade', 'archerUpgrade', 'barracksUpgrade'], locked: ['bat'], raidScale: 0.85,
+      caveBoss: 2, goal: 'relicCave', goalText: '取回古符 · 摧毁主巢', hint: '找回引龙古符建修道院，再远征主巢击败腐冠祭司并破坏核心' },
+    4: { title: '巢心', brief: '暮翼猎主盘踞的主巢深处，跳动着暮巢心核。', news: '分支职业 · 修道院升阶 · 主巢决战', threat: '夜蝠',
+      campMax: 4, caveBoss: 1, goal: 'battle', goalText: '夺取暮巢心核', hint: '四级营地后远征主巢，击败暮翼猎主拿到暮巢心核' },
+    5: { title: '长夜归途', brief: '四件信物齐聚，祭坛将召来载民远行的飞龙。', news: '全部开放 · 召唤飞龙', threat: '三位巢穴首领', goal: 'evacuate' },
+    6: { title: '灰烬平原', brief: '大火烧过的平原寸草不生，怪物也更加凶悍。', goal: 'evacuate', raidScale: 1.15, hp: 1.15, damage: 1.1 },
+    7: { title: '暮翼山口', brief: '翻越暮翼盘旋的山口，夜袭一波比一波密。', goal: 'evacuate', raidScale: 1.3, hp: 1.3, damage: 1.2 },
+    8: { title: '腐冠沼泽', brief: '沼泽里的腐冠信徒从不安眠。', goal: 'evacuate', raidScale: 1.45, hp: 1.45, damage: 1.3 },
+    9: { title: '裂岩荒原', brief: '裂岩巨兽的故乡，大地本身都在震动。', goal: 'evacuate', raidScale: 1.6, hp: 1.6, damage: 1.4 },
+    10: { title: '最后的长夜', brief: '归途的尽头，迎接最漫长、最黑暗的一夜。', goal: 'evacuate', raidScale: 1.8, hp: 1.8, damage: 1.5 }
+  };
   const TEAM_MAX = 3;
   const PHASES = { day: '白昼', night: '夜袭', blood: '血月' };
   const CAMP_RANGE = 108, CAMP_ALERT = 155, TOOL_RANGE = 60;
 
-  root.LongNightRules = { ROLES, PROMOTION_HP, SPECIALTIES, residentMaxHp, residentName, residentIdentity, residentRecord, attackRange, MAX_CAMP_LEVEL, PRIEST_PROMOTION_COST, RIDING,
+  root.LongNightRules = { STORY_STAGES, STORY_CHAPTERS, ROLES, PROMOTION_HP, SPECIALTIES, COMBAT, fighterDamage, fighterCooldown, RAID_GUARDS, raidGuardCount, residentMaxHp, residentName, residentIdentity, residentRecord, attackRange, MAX_CAMP_LEVEL, PRIEST_PROMOTION_COST, RIDING,
     HOURS, RAID_WARNING, CAMP_HEAL_PER_SECOND, REFUGEE_REST, REFUGEE_COST, PARTS, CAMP_UPGRADE_COSTS, BLOOD_CYCLE, BLOOD_GROWTH, BLOOD_WAVE, bloodWaveSize, nightPhase, bloodMoonsPassed,
     BANK_GOAL, MERCHANT_WORKERS, BANK_SITE, FOUNDATION_WORK, BOSS_DROP_LIMIT, WORKSHOPS, WORKSHOP_UPGRADES, BARRACKS_UPGRADE, upgradeFor, SIEGE_RANKS, PLANS, WALL_BUILD_RATE, WILDLIFE, HUNT_RETURN, huntReturnChance,
     FARM_SIZE, FARM_CYCLE, FARM_DELIVERY, FARM_UPGRADES, TOWER_RANKS, STAFF_AWAKEN_COST,

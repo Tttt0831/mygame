@@ -26,7 +26,7 @@
   const NEST_HEALTH = 160;
   // a small lair in each side corner of the corner map: guards, then a cyclops boss, then the core is
   // open. It never raids the camp, never spreads spores and is not rebuilt once destroyed (2026-12-11)
-  const MINOR_LAIR = { hp: 80, growth: 16, radius: 200, guards: 3, expeditionGuards: 3, crystals: 8,
+  const MINOR_LAIR = { hp: 80, growth: 16, radius: 200, guards: 3, crystals: 8,
     boss: { kind: 'cyclops', name: '魔窟独眼巨人', health: 52, speed: 42, damage: 4, hitRadius: 25 } };
   const SATELLITE_HEALTH = 28;
   const NEST_HEAL_DELAY = 12;
@@ -130,11 +130,15 @@
   function makeEnemy(game, point, kind, nest = null, target = null, boss = null) {
     const enemy = game.spawnEnemy(point, { nest, pursuer: target, reinforcement: !!boss });
     if (!enemy) return null;
+    // a story chapter may hold some monsters back (they come as plainer ones) and toughen the rest
+    const stage = game.stage;
+    if (!boss && stage?.locked?.includes(kind)) kind = kind === 'bat' ? 'scout' : 'grunt';
     const cfg = boss || MONSTERS[kind], level = kind === 'whelp' ? 0 : tier(game.day);
     const grown = bloodGrowth(game);
-    const health = Math.round((cfg.health * (1 + level * 0.28) + (game.phase === 'blood' && kind !== 'whelp' ? 2 : 0)) * grown.hp);
+    const health = Math.round((cfg.health * (1 + level * 0.28) + (game.phase === 'blood' && kind !== 'whelp' ? 2 : 0)) * grown.hp * (stage?.hp || 1));
+    const strength = (cfg.damage + (level > 0 && kind === 'breaker' ? 1 : 0)) * grown.damage * (stage?.damage || 1);
     Object.assign(enemy, { kind, boss: !!boss, title: boss?.name, threatTier: level, hp: health, maxHp: health,
-      strength: Math.round((cfg.damage + (level > 0 && kind === 'breaker' ? 1 : 0)) * grown.damage), speed: cfg.speed + level * 5,
+      strength: Math.max(1, Math.round(strength)), speed: cfg.speed + level * 5,
       heavy: !!boss || kind === 'breaker', ability: boss ? 3 : 0, shield: 0 });
     if (cfg.flying) enemy.flying = true;
     if (cfg.hitRadius) enemy.hitRadius = cfg.hitRadius;
@@ -142,13 +146,15 @@
   }
 
   function spawnCyclops(game, nest, target, blood = false) {
+    if (game.stage?.locked?.includes('cyclops')) return null;
     if (game.enemies.some(e => e.kind === 'cyclops' && e.hp > 0 && (blood ? e.bloodAssault : e.nest === nest))) return null;
     const enemy = makeEnemy(game, entry(nest, target), 'cyclops', blood ? null : nest, blood ? null : target);
     if (!enemy) return null;
     const grown = bloodGrowth(game);
-    const health = blood ? bloodCyclopsHealth(game.day) : Math.round(MONSTERS.cyclops.health * (1 + enemy.threatTier * 0.28) * grown.hp);
+    const toughness = game.stage?.hp || 1, force = game.stage?.damage || 1;
+    const health = Math.round((blood ? bloodCyclopsHealth(game.day) : MONSTERS.cyclops.health * (1 + enemy.threatTier * 0.28) * grown.hp) * toughness);
     return Object.assign(enemy, {
-      hp: health, maxHp: health, strength: Math.round(((blood ? CYCLOPS.bloodDamage : MONSTERS.cyclops.damage) + enemy.threatTier) * grown.damage),
+      hp: health, maxHp: health, strength: Math.round(((blood ? CYCLOPS.bloodDamage : MONSTERS.cyclops.damage) + enemy.threatTier) * grown.damage * force),
       speed: MONSTERS.cyclops.speed, heavy: true, hitRadius: 25, bloodAssault: blood, crystalDrop: blood ? 6 : 4
     });
   }
@@ -187,7 +193,7 @@
     const impact = enemy.smash;
     enemy.smash = null;
     // Victims behind an intact wall are sheltered from the shock wave.
-    for (const unit of [game.player, game.camp, ...game.residents, game.siegeCart, game.elemental]) {
+    for (const unit of [game.player, game.camp, ...game.residents, ...(game.siegeCarts || []), game.elemental]) {
       if (!(unit?.hp > 0) || unit.invuln > 0 || distance(impact, unit) > impact.size || !game.clearShot(enemy, unit)) continue;
       game.hurt(unit, enemy.strength);
       // 2026-12-11: a blow stops the king's healing at the fire for 6 s (longer than the gap between
@@ -490,7 +496,7 @@
   }
 
   function shieldedArrow(game, shot) {
-    if (shot.source?.role !== 'archer') return false;
+    if (shot.source?.role !== 'archer' || shot.cosmetic) return false;
     const carrier = closest(shot, game.enemies, (e, d) => {
       const cover = e.cover;
       return e.hp > 0 && cover?.hp > 0 && d < 32 && distance(shot, cover) < 18 &&

@@ -14,8 +14,8 @@
   }
 
   // Returns a 1-bit mask of the text as {canvas, width, height} at base resolution.
-  function mask(text, size, weight) {
-    const key = 'm|' + text + '|' + size + '|' + weight;
+  function mask(text, size, weight, threshold = 118) {
+    const key = 'm|' + text + '|' + size + '|' + weight + '|' + threshold;
     if (cache.has(key)) return cache.get(key);
     const probe = surface(8, 8).getContext('2d');
     probe.font = weight + ' ' + size + 'px ' + FONT;
@@ -32,7 +32,7 @@
     if (data) {
       const px = data.data;
       for (let i = 3; i < px.length; i += 4) {
-        const on = px[i] > 118;
+        const on = px[i] > threshold;
         px[i - 3] = px[i - 2] = px[i - 1] = 255;
         px[i] = on ? 255 : 0;
       }
@@ -46,10 +46,10 @@
   // Build a styled heading: outline, drop shadow, vertical colour ramp and a highlight row.
   function heading(text, options = {}) {
     const { size = 24, weight = 900, ramp = ['#fff1c9', '#f0c77d', '#c8873f'], outline = '#1a120d', shadow = '#00000088',
-      glow = null } = options;
-    const key = 'h|' + text + '|' + size + '|' + weight + '|' + ramp.join() + '|' + outline + '|' + shadow + '|' + glow;
+      glow = null, threshold = 118 } = options;
+    const key = 'h|' + text + '|' + size + '|' + weight + '|' + threshold + '|' + ramp.join() + '|' + outline + '|' + shadow + '|' + glow;
     if (cache.has(key)) return cache.get(key);
-    const base = mask(text, size, weight);
+    const base = mask(text, size, weight, threshold);
     const pad = glow ? 4 : 2;
     const width = base.width + pad * 2 + 1, height = base.height + pad * 2 + 2;
     const canvas = surface(width, height);
@@ -70,7 +70,7 @@
     };
     if (glow) for (const [dx, dy] of [[-3, 0], [3, 0], [0, -3], [0, 3], [-2, -2], [2, 2], [-2, 2], [2, -2]]) stamp(dx, dy, glow);
     if (shadow) { stamp(1, 2, shadow); stamp(2, 2, shadow); stamp(0, 2, shadow); }
-    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, 1], [-1, 1], [1, -1]]) stamp(dx, dy, outline);
+    if (outline) for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, 1], [-1, 1], [1, -1]]) stamp(dx, dy, outline);
     // colour ramp, banded like a pixel palette rather than a smooth gradient
     // Paint the banded ramp first, then keep it only where the glyph mask is set.
     // (A per-band 'source-in' would wipe every earlier band outside its own rectangle.)
