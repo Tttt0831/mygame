@@ -1,12 +1,11 @@
 # Codex 进度
 
-## 当前 · 2026-12-14 17:37（北京时间）
+## 当前 · 2026-12-14 18:43（北京时间）
 
-- 用户要求重新同步 GitHub 与原公开站。按最新磁盘版本发布金币落地、逐枚吸入、钱袋动画与音效。沿用 Claude 最终两点式建墙方案。改动在 `src/audio/sfx.js`、`src/game/{impact,realm,rules}.js`、`src/ui/{view,world-view}.js`、`tests/realm.html` 与设计、交接文档。
-- 之前的未完成版曾在金币拾取检查失败，已更新代码和断言。最新 Edge 严格模式连续三轮各 630 项通过，实测十章启动、两点式建墙、跨路营门、撤销、国王拾取和弓手入袋。Worker 本地打包 46 个文件，含留言接口。
-- GitHub main 已核对游戏提交 `34e2bbe`。临时离线包和 Worker 包的 46 个资源逐一核对一致。Sites 插件读取元数据、续签凭据均遇到连接错误，尚未发布，公开站最后确认是第 20 版。恢复连接后重新获取原站凭据，以最新 GitHub 代码同步、打包并发布。勿用上轮缺少金币动画的旧包。
+- [公开试玩站第 21 版](https://the-long-night-home.tanghaiqian0831.chatgpt.site/) 已发布成功，保留原网址、公开访问与 DB 留言库。Sites 源码 `738fbd3e881c4abb407d140907c6301fdf737b27`，部署 `appgdep_6b1fc80f34ac819197e1d03544c74f52` 返回 succeeded。更新 README 和本页。
+- 核对 GitHub main 的 `7df9e96`，游戏提交 `34e2bbe`，51 个托管文件与工作区一致。重打发布包中的 46 个公开资源与 GitHub 快照逐一匹配。已包含完整金币弹跳、逐枚拾取、钱袋发光和音效。无待补发的游戏改动，下一步收集玩家反馈。
 
 ## 最近交接
 
-- 2026-12-14 已推送 GitHub `b35f8f0`，包含第一章引导、战役事件、配乐、两点式建墙、夜间防区、升阶、巢主亲征、自动试玩工具。Sites 源码 `b2d91ca8dafcff765e11a892822a91f3082dc212` 仍缺本轮金币效果，未上线。
-- [原公开试玩站](https://the-long-night-home.tanghaiqian0831.chatgpt.site/) 已确认上线的最近版本为第 20 版，Sites 源码 `862a8f4d66eb4781418364ae9ee27b492e45f31b`。沿用 DB 留言数据库。
+- GitHub `b35f8f0`、`34e2bbe` 的改动均已上线，包含第一章引导、事件、倍速、配乐、两点式建墙、防区、工程金、营门强化、巢主亲征和金币效果。自动试玩工具仅在 GitHub。涉及 `index.html`、`src/`、`tests/realm.html`、`tools/playtest/` 和设计文档。
+- 本版 Edge 严格模式连续三轮各 630 项通过，实测十章启动、建墙留门及撤销、国王拾取与弓手交付。此前的 Sites 连接故障已恢复。
