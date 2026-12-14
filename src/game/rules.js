@@ -149,6 +149,8 @@
   };
   const STAFF_AWAKEN_COST = 6;
   const CRYSTAL_PICKUP_RADIUS = 96, CRYSTAL_PICKUP_FLIGHT = 0.42, CRYSTAL_PICKUP_FLASH = 0.32;
+  // a spill of hunted coins bounces for about this long before the king can draw it in
+  const COIN_SETTLE = 1;
   // the king's reach: staff bolts and spell targets (2026-12-11, was about 470 for the staff and 290 for spells)
   const STAFF_RANGE = 270;
   // every spell cast also costs crystals (`castCost`, on top of the cooldown); the bounty already trades crystals for gold
@@ -233,6 +235,6 @@
     HOURS, RAID_WARNING, CAMP_HEAL_PER_SECOND, REFUGEE_REST, REFUGEE_COST, PARTS, CAMP_UPGRADE_COSTS, BLOOD_CYCLE, BLOOD_GROWTH, BLOOD_WAVE, bloodWaveSize, nightPhase, bloodMoonsPassed,
     BANK_GOAL, MERCHANT_WORKERS, BANK_SITE, FOUNDATION_WORK, BOSS_DROP_LIMIT, WORKSHOPS, WORKSHOP_UPGRADES, BARRACKS_UPGRADE, upgradeFor, SIEGE_RANKS, DOOM, PLANS, GATE_TOUGHNESS, wallMaxHp, WALL_BUILD_RATE, WILDLIFE, HUNT_RETURN, huntReturnChance,
     FARM_SIZE, FARM_CYCLE, FARM_DELIVERY, FARM_UPGRADES, TOWER_RANKS, STAFF_AWAKEN_COST,
-    CRYSTAL_PICKUP_RADIUS, CRYSTAL_PICKUP_FLIGHT, CRYSTAL_PICKUP_FLASH, STAFF_RANGE, SPELLS,
+    CRYSTAL_PICKUP_RADIUS, CRYSTAL_PICKUP_FLIGHT, CRYSTAL_PICKUP_FLASH, COIN_SETTLE, STAFF_RANGE, SPELLS,
     MAX_CHAPTER, TEAM_MAX, PHASES, CAMP_RANGE, CAMP_ALERT, TOOL_RANGE };
 })(globalThis);

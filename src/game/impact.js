@@ -5,7 +5,7 @@
   // records them here; the frame loop spends the shake and the stop in real time, and the browser plays
   // the queued sounds, so tests and replays keep the same timing.
   const { clamp, distance } = root.LastStandMap;
-  const GAP = { hit: 0.05, shot: 0.07, kill: 0.06, bow: 0.09, wood: 0.08, stone: 0.08, crash: 0.12, boom: 0.1, slam: 0.2, hurt: 0.25, thud: 0.2, roar: 1 };
+  const GAP = { hit: 0.05, shot: 0.07, kill: 0.06, bow: 0.09, wood: 0.08, stone: 0.08, crash: 0.12, boom: 0.1, slam: 0.2, hurt: 0.25, thud: 0.2, roar: 1, coin: 0.05, gold: 0.08 };
   const HEARING = 900;
 
   function viewCentre(game) {

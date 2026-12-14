@@ -5,7 +5,7 @@
   // The game queues { kind, pan, level } in game.sfx; the browser loop plays them through the orchestra,
   // so the music volume and mute apply to them too.
   const SHAPES = {
-    // [noise: filter type, from Hz, to Hz, seconds, level], [tone: wave, from Hz, to Hz, seconds, level]
+    // [noise: filter type, from Hz, to Hz, seconds, level], then one or more [tone: wave, from Hz, to Hz, seconds, level]
     hit: [['bandpass', 1300, 700, 0.07, 0.5], ['sine', 150, 70, 0.09, 0.55]],
     shot: [['bandpass', 3200, 2400, 0.035, 0.25], null],
     bow: [['highpass', 2600, 1800, 0.05, 0.18], ['triangle', 420, 260, 0.06, 0.12]],
@@ -17,7 +17,10 @@
     slam: [['lowpass', 700, 120, 0.6, 0.85], ['sine', 58, 26, 0.7, 1]],
     hurt: [['bandpass', 900, 500, 0.1, 0.35], ['square', 300, 150, 0.12, 0.12]],
     thud: [['lowpass', 500, 200, 0.18, 0.4], ['sine', 110, 55, 0.22, 0.6]],
-    roar: [['lowpass', 600, 220, 1.3, 0.45], ['sawtooth', 92, 58, 1.3, 0.22]]
+    roar: [['lowpass', 600, 220, 1.3, 0.45], ['sawtooth', 92, 58, 1.3, 0.22]],
+    // coins: a bright metal chink (inharmonic partials ring like a struck coin), and the purse taking them
+    coin: [['highpass', 8000, 5000, 0.03, 0.14], ['sine', 3520, 3460, 0.2, 0.2], ['sine', 5280, 5200, 0.13, 0.1], ['sine', 2349, 2340, 0.09, 0.08]],
+    gold: [['bandpass', 6000, 4000, 0.04, 0.12], ['sine', 1976, 1990, 0.24, 0.2], ['sine', 2637, 2650, 0.2, 0.14], ['sine', 3951, 3960, 0.12, 0.08]]
   };
 
   function noiseBuffer(context) {
@@ -49,7 +52,7 @@
       out = pan;
     }
     const level = Math.max(0, Math.min(1.2, effect.level ?? 1));
-    const [noise, tone] = shape;
+    const [noise, ...tones] = shape;
     if (noise) {
       const [type, from, to, length, gain] = noise;
       const source = context.createBufferSource();
@@ -65,7 +68,8 @@
       source.start(now, Math.random() * 0.3);
       source.stop(now + length + 0.02);
     }
-    if (tone) {
+    for (const tone of tones) {
+      if (!tone) continue;
       const [wave, from, to, length, gain] = tone;
       const oscillator = context.createOscillator();
       oscillator.type = wave;

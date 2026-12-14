@@ -893,6 +893,29 @@
     threatGame.shoot(threatGame.player, 0, 630, '');
     threatGame.updateShots(0.16);
     check('法杖可以狩猎并在猎物处掉落金币', prey.hp <= 0 && threatGame.loot.some(item => item.kind === 'coins'));
+    {
+      const burst = threatGame.effects.find(effect => effect.kind === 'coinBurst');
+      check('猎物倒下时迸出金币特效，国王击杀的金币落地', burst?.amount === LongNightRules.WILDLIFE.rabbit.gold && !burst.collector);
+      const before = threatGame.coins, pile = threatGame.loot.find(item => item.kind === 'coins');
+      Object.assign(pile, { x: threatGame.player.x + LongNightRules.CRYSTAL_PICKUP_RADIUS - 4, y: threatGame.player.y });
+      threatGame.collectLoot(LongNightRules.COIN_SETTLE - 0.2);
+      const waited = threatGame.coins === before && threatGame.loot.includes(pile);
+      threatGame.collectLoot(0.3);
+      check('金币落稳后在魔晶同款范围内被吸入并计数', waited && threatGame.coins === before + pile.amount &&
+        !threatGame.loot.includes(pile) && threatGame.crystalPickups.some(pickup => pickup.kind === 'coins'));
+      const hunter = threatGame.makeResident(threatGame.camp, 'archer', undefined, true);
+      const deer = threatGame.makeAnimal({ x: hunter.x + 40, y: hunter.y }, 'rabbit');
+      threatGame.effects.length = 0;
+      threatGame.hurtAnimal(deer, hunter, 999);
+      const pouch = threatGame.effects.find(effect => effect.kind === 'coinBurst');
+      check('弓箭手猎杀时金币飞向弓箭手', pouch?.collector === hunter && hunter.carrying === LongNightRules.WILDLIFE.rabbit.gold);
+      threatGame.goldFlights.length = 0;
+      const bank = threatGame.coins;
+      threatGame.deliverGold(hunter);
+      check('交付金币时金币飞入顶栏并标出数额', threatGame.coins === bank + 1 && threatGame.goldFlights[0]?.amount === 1);
+      threatGame.crystalPickups.length = 0;
+      threatGame.effects.length = 0;
+    }
 
     threatGame.coins = 36;
     const camp = threatGame.camp;
@@ -1682,12 +1705,13 @@
       const drop = (kind, amount, range) => ({ x: wizard.player.x + range, y: wizard.player.y, kind, amount });
       wizard.loot = [drop('tokens', 4, radius - 2), drop('tokens', 1, radius + 5), drop('coins', 2, radius - 2)];
       wizard.collectLoot(0);
-      check('魔晶在范围内立刻计入一次并触发吸入动画，远处魔晶和金币继续留在地面',
-        wizard.tokens === 4 && wizard.coins === 28 && wizard.loot.length === 2 && wizard.crystalPickups[0]?.amount === 4);
+      check('魔晶和金币在范围内立刻计入一次并触发吸入动画，远处魔晶继续留在地面',
+        wizard.tokens === 4 && wizard.coins === 30 && wizard.loot.length === 1 && wizard.crystalPickups[0]?.amount === 4 &&
+        wizard.crystalPickups.some(pickup => pickup.kind === 'coins' && pickup.amount === 2));
       wizard.saveCheckpoint();
       wizard.resume();
       wizard.collectLoot(0);
-      check('魔晶吸入途中存档后不会重复领取', wizard.tokens === 4 && wizard.loot.length === 2 && !wizard.crystalPickups.length);
+      check('魔晶吸入途中存档后不会重复领取', wizard.tokens === 4 && wizard.coins === 30 && wizard.loot.length === 1 && !wizard.crystalPickups.length);
       wizard.tokens = 40;
       wizard.staffAwake = wizard.parts.explore = true;
       wizard.learnSpell('KeyQ');

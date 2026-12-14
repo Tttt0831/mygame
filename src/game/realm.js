@@ -165,7 +165,9 @@
       this.sfx = [];
       this.speed = 1;
       this.dangerLeft = 0;
-      this.dawnReport = this.guideTask = this.completedTask = this.goldFlight = this.soundCue = null;
+      this.dawnReport = this.guideTask = this.completedTask = this.soundCue = null;
+      this.goldFlights = [];
+      this.clinks = [];
       this.inspectedWall = null;
       this.buildMode = null;
       this.farmPlotPrompt = false;
@@ -1099,10 +1101,13 @@
       for (const pickup of this.crystalPickups) pickup.age += dt;
       this.crystalPickups = this.crystalPickups.filter(pickup => pickup.age < CRYSTAL_PICKUP_FLIGHT + CRYSTAL_PICKUP_FLASH);
       this.loot = this.loot.filter(item => {
-        const crystal = item.kind === 'tokens';
-        if (distance(item, this.player) > (crystal ? CRYSTAL_PICKUP_RADIUS : 25)) return true;
+        // coins are drawn in like crystals (2026-12-14, was a 25-unit touch); a fresh pile waits for its coins to land
+        const crystal = item.kind === 'tokens', coins = item.kind === 'coins';
+        if (coins && item.age !== undefined && (item.age += dt) < root.LongNightRules.COIN_SETTLE) return true;
+        if (distance(item, this.player) > (crystal || coins ? CRYSTAL_PICKUP_RADIUS : 25)) return true;
         if (crystal && this.night) this.journey.night.crystals += item.amount;
-        if (crystal) this.crystalPickups.push({ ...item, age: 0 });
+        if (crystal || coins) this.crystalPickups.push({ ...item, age: 0 });
+        if (coins) impact.sound(this, 'gold', this.player);
         if (item.kind === 'battle') {
           if (item.cell !== undefined && this.tracked?.cell === item.cell) this.tracked = null;
           this.notice('已拾取' + PARTS.battle);
@@ -1892,7 +1897,17 @@
           this.journey.event = null;
           this.notice('巨兽已倒下 · 赏金 12 金');
         }
-        if (source === this.player) this.loot.push({ x: prey.x, y: prey.y, kind: 'coins', amount: gold });
+        // coins spring out of the kill (2026-12-14): the king's land as a pile to pick up, an archer's fly into its pouch
+        const at = { x: prey.x, y: prey.y };
+        const seed = Math.random() * 6.28, king = source === this.player;
+        this.effects.push({ from: at, to: at, kind: 'coinBurst', amount: gold, life: 1, duration: 1,
+          collector: king ? null : source, seed });
+        impact.sound(this, 'coin', at);
+        // the spill clinks as it lands and bounces; an archer's coins chink into the pouch
+        if (king) this.clinks.push({ at, left: 0.6, kind: 'coin', level: 0.8 }, { at, left: 0.88, kind: 'coin', level: 0.45 });
+        else this.clinks.push({ at: source, left: 0.62, kind: 'gold', level: 0.6 });
+        if (this.clinks.length > 12) this.clinks.splice(0, this.clinks.length - 12);
+        if (king) this.loot.push({ x: prey.x, y: prey.y, kind: 'coins', amount: gold, age: 0, seed });
         else {
           journey.stats(source).hunts += gold;
           if (this.stage?.lairOnly && !this.journey.milestones.hunt) source.huntReturning = true;
@@ -1985,9 +2000,12 @@
     deliverGold(person) {
       this.coins += person.carrying;
       if (person.role === 'archer') this.journey.milestones.income = true;
+      // every delivery flies its coins up to the purse (2026-12-14, was only the first one)
+      this.goldFlights.push({ ...this.screen(person), left: .95, amount: person.carrying });
+      if (this.goldFlights.length > 6) this.goldFlights.shift();
+      impact.sound(this, 'gold', person);
       if (!this.journey.firstDelivery) {
         this.journey.firstDelivery = true;
-        this.goldFlight = { ...this.screen(person), left: .95 };
         this.soundCue = 'coin';
       }
       this.notice(residentName(person) + ' 带回 ' + person.carrying + ' 金币');
@@ -2265,7 +2283,8 @@
     update(dt) {
       if (this.state === 'playing' && !this.modal) {
         if (this.dawnReport && (this.dawnReport.left -= dt) <= 0) this.dawnReport = null;
-        if (this.goldFlight && (this.goldFlight.left -= dt) <= 0) this.goldFlight = null;
+        this.goldFlights = this.goldFlights.filter(flight => (flight.left -= dt) > 0);
+        this.clinks = this.clinks.filter(clink => (clink.left -= dt) > 0 || void impact.sound(this, clink.kind, clink.at, clink.level));
         if (this.completedTask && (this.completedTask.left -= dt) <= 0) this.completedTask = null;
       }
       this.speed = Math.min(this.speed, journey.cap(this));

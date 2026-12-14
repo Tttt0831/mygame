@@ -12,7 +12,7 @@
   const journey = root.LongNightJourney;
   const doom = root.LongNightDoom;
   const { COLS, SIZE, WIDTH, clamp, distance } = root.LastStandMap;
-  const { world } = root.LongNightWorldView;
+  const { world, coinSprite, coinGlow } = root.LongNightWorldView;
   const { titleScene, titleLockup } = root.LongNightTitle;
   const art = root.LastStandRealmArt;
 
@@ -974,14 +974,18 @@
         game.text(Math.ceil(distance(target, game.player) / SIZE) + ' 格', x, y - 12, 11, GOLD, 'center');
       }
     }
-    if (game.goldFlight) {
-      const { x, y, left } = game.goldFlight;
-      for (let i = 0; i < 3; i++) {
-        const t = clamp((.95 - left - i * .08) / .78, 0, 1);
+    // delivered gold hops up into the purse coin by coin (2026-12-14: every delivery, no numbers)
+    for (const { x, y, left, amount } of game.goldFlights || []) {
+      const coins = Math.min(6, Math.max(3, Math.ceil((amount || 3) / 2)));
+      let landed = 0;
+      for (let i = 0; i < coins; i++) {
+        const t = clamp((.95 - left - i * .06) / .7, 0, 1);
+        if (t >= 1) landed++;
+        if (t <= 0 || t >= 1) continue;
         const px = x + (494 - x) * t, py = y + (42 - y) * t - 70 * Math.sin(t * Math.PI);
-        art.ellipse(c, px, py, 6, 6, '#d88a38', GOLD);
-        art.rect(c, px - 1, py - 3, 2, 6, '#ffeaa4');
+        coinSprite(c, px, py, game.clock * 14 + i, 2, 1);
       }
+      if (landed && left > .05) coinGlow(c, 494, 42, 30, Math.min(1, left / .3) * 1.4);
     }
     if (game.sidePanel || game.modal || game.tutorial) return;
     const report = game.dawnReport;

@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const { PARTS, WORKSHOPS, RIDING, SPELLS, CRYSTAL_PICKUP_RADIUS, CRYSTAL_PICKUP_FLIGHT, CRYSTAL_PICKUP_FLASH,
+  const { PARTS, WORKSHOPS, RIDING, SPELLS, CRYSTAL_PICKUP_RADIUS, CRYSTAL_PICKUP_FLIGHT, CRYSTAL_PICKUP_FLASH, COIN_SETTLE,
     residentMaxHp, residentName, residentIdentity } = root.LongNightRules;
   const { GOLD, TEXT, CAMP_NAMES, PART_ICONS } = root.LongNightTheme;
   const threats = root.LastStandThreats;
@@ -179,10 +179,106 @@
     c.restore();
   }
 
+  // ---- coins (2026-12-14, second pass): small round pixel coins that glow, flip, bounce and glitter ----
+  // shape of a face-on coin in 2-px rows, top to bottom, with the shade of each row
+  const COIN_ROWS = [[3, '#fff7c8'], [5, '#ffe066'], [6, '#ffcf3a'], [6, '#ffc02a'], [5, '#f0a01e'], [3, '#c27412']];
+  const coinRand = (seed, k) => { const v = Math.sin(seed * 127.1 + k * 311.7) * 43758.5453; return v - Math.floor(v); };
+  const coinSeed = item => item.seed ?? (item.x * 0.37 + item.y * 0.71);
+  const coinCount = amount => clamp(Math.round(amount) || 1, 1, 8);
+
+  // a soft additive halo, so coins read as light even in daylight
+  function coinGlow(c, x, y, radius, strength) {
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    const halo = c.createRadialGradient(x, y, 0, x, y, radius);
+    halo.addColorStop(0, 'rgba(255,214,96,' + (0.5 * strength) + ')');
+    halo.addColorStop(0.45, 'rgba(255,170,40,' + (0.18 * strength) + ')');
+    halo.addColorStop(1, 'rgba(255,150,30,0)');
+    c.fillStyle = halo;
+    c.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+    c.restore();
+  }
+
+  // a four-point twinkle
+  function coinSparkle(c, x, y, size, color = '#fffbe6') {
+    const s = Math.max(1, Math.round(size));
+    art.rect(c, Math.round(x) - 1, Math.round(y) - 1, 2, 2, '#ffffff');
+    art.rect(c, Math.round(x) - s, Math.round(y), s * 2, 1, color);
+    art.rect(c, Math.round(x), Math.round(y) - s, 1, s * 2, color);
+  }
+
+  // one coin centred on (x, y); `spin` flips it edge-on and back
+  function coinSprite(c, x, y, spin = 0, unit = 2, glow = 1) {
+    if (glow) coinGlow(c, x, y, 9 * unit, glow);
+    const face = Math.abs(Math.cos(spin)), top = Math.round(y - COIN_ROWS.length * unit / 2);
+    COIN_ROWS.forEach(([width, color], row) => {
+      const w = Math.max(1, Math.round(width * face));
+      const left = Math.round(x - w * unit / 2);
+      art.rect(c, left, top + row * unit, w * unit, unit, face < 0.3 ? '#fff3b0' : color);
+      if (face > 0.55 && row > 0 && row < 3) art.rect(c, left, top + row * unit, unit, unit, '#fffbe6');
+    });
+  }
+
+  // where coin i of a spill is `time` seconds after the kill: thrown up and out, two bounces, then still
+  function coinFlight(seed, i, time) {
+    const a = seed + i * 2.39996 + coinRand(seed, i) * 0.8, speed = 38 + coinRand(seed, i + 9) * 46;
+    let x = 0, y = 0, z = 14, vx = Math.cos(a) * speed, vy = Math.sin(a) * speed * 0.45;
+    let vz = 200 + coinRand(seed, i + 17) * 80, bounces = 0, rest = false;
+    for (let s = 0; s < time && !rest; s += 1 / 60) {
+      vz -= 900 / 60; x += vx / 60; y += vy / 60; z += vz / 60;
+      if (z > 0) continue;
+      z = 0;
+      if (vz > -70 || bounces >= 2) rest = true;
+      else { vz = -vz * 0.42; vx *= 0.55; vy *= 0.55; bounces++; }
+    }
+    return { x, y, z, rest };
+  }
+
+  // a coin lying where it landed: a pool of light, a slow shimmer and now and then a twinkle
+  function groundCoin(game, c, ground, seed, i, dx, dy) {
+    const x = ground.x + dx, y = ground.y + dy;
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    c.globalAlpha = 0.5;
+    art.ellipse(c, x, y + 1, 9, 3, '#ffcc5a40');
+    c.restore();
+    coinSprite(c, x, y - 6, 0.25 + Math.sin(game.clock * 2.2 + i * 1.7 + seed) * 0.3, 2, 0.8);
+    const phase = (game.clock * 0.8 + coinRand(seed, i + 31) * 3) % 3;
+    if (phase < 0.32) coinSparkle(c, x + 3, y - 10, 1 + Math.sin(phase / 0.32 * Math.PI) * 5);
+  }
+
+  // rest spots of a spill, cached per pile
+  const coinSpots = new WeakMap();
+  function restSpots(item) {
+    let spots = coinSpots.get(item);
+    if (!spots) {
+      const seed = coinSeed(item);
+      spots = Array.from({ length: coinCount(item.amount) }, (_, i) => coinFlight(seed, i, 2));
+      coinSpots.set(item, spots);
+    }
+    return spots;
+  }
+
+  // crystals and coins drawn in by the king. Crystals: a trail, a ring and the amount.
+  // Coins hop in one after another and the king glints; no numbers.
   function drawCrystalPickups(game) {
     const c = game.ctx, king = game.screen(game.player, game.hasMount ? 53 : 28);
-    let count = 0, flash = 0;
+    let count = 0, flash = 0, gleam = 0;
     for (const pickup of game.crystalPickups) {
+      if (pickup.kind === 'coins') {
+        const spots = restSpots(pickup), ground = game.screen(pickup), n = spots.length;
+        const each = 0.26, gap = n > 1 ? (CRYSTAL_PICKUP_FLIGHT - each) / (n - 1) : 0;
+        spots.forEach((spot, i) => {
+          const k = (pickup.age - i * gap) / each;
+          if (k >= 1) { gleam = Math.max(gleam, 1 - (k - 1) * each / CRYSTAL_PICKUP_FLASH); return; }
+          const start = { x: ground.x + spot.x, y: ground.y + spot.y - 6 };
+          if (k <= 0) return coinSprite(c, start.x, start.y, 0.25, 2, 0.8);
+          const pull = k ** 1.6, x = start.x + (king.x - start.x) * pull, y = start.y + (king.y - start.y) * pull - 34 * Math.sin(k * Math.PI);
+          coinSprite(c, x, y, game.clock * 16 + i, 2, 1);
+          if (k > 0.15) art.rect(c, Math.round(x - (king.x - start.x) * 0.06), Math.round(y + 5), 2, 2, '#fff3b0');
+        });
+        continue;
+      }
       if (pickup.age >= CRYSTAL_PICKUP_FLIGHT) {
         count += pickup.amount;
         flash = Math.max(flash, 1 - (pickup.age - CRYSTAL_PICKUP_FLIGHT) / CRYSTAL_PICKUP_FLASH);
@@ -199,6 +295,13 @@
       art.rect(c, head.x - 4, head.y - 2, 8, 4, '#b887ef');
       art.rect(c, head.x - 2, head.y - 5, 4, 10, '#d3a4fc');
       art.rect(c, head.x - 1, head.y - 2, 2, 4, '#fff1ff');
+    }
+    if (gleam > 0) {
+      // the coins land in the king's purse: a warm pulse and a few twinkles, no text
+      coinGlow(c, king.x, king.y + 4, 22 + (1 - gleam) * 10, gleam);
+      for (const [dx, dy] of [[-12, -8], [11, -12], [14, 4], [-9, 8]]) {
+        coinSparkle(c, king.x + dx * (1.4 - gleam * 0.4), king.y + dy * (1.4 - gleam * 0.4), 1 + gleam * 4);
+      }
     }
     if (!count) return;
     c.save();
@@ -277,6 +380,27 @@
   }
 
   const STRIKES = {
+    // prey falls (2026-12-14): its coins spill out, flip and bounce. The king's come to rest where they land
+    // and the ground pile takes over; an archer's are snatched out of the air into the archer's pouch.
+    coinBurst(game, e, t) {
+      const c = game.ctx, ground = game.screen(e.to), age = t * e.duration, n = coinCount(e.amount);
+      const target = e.collector && e.collector.hp > 0 ? game.screen(e.collector, 22) : null;
+      if (age < 0.12) coinSparkle(c, ground.x, ground.y - 14, 3 + (1 - age / 0.12) * 7);
+      for (let i = 0; i < n; i++) {
+        const f = coinFlight(e.seed, i, target ? Math.min(age, 0.32) : age);
+        let x = ground.x + f.x, y = ground.y + f.y - 6 - f.z;
+        if (!target && f.rest) { groundCoin(game, c, ground, e.seed, i, f.x, f.y); continue; }
+        if (target) {
+          const k = clamp((age - 0.3 - i * 0.04) / 0.38, 0, 1);
+          if (k >= 1) continue;
+          const pull = k * k;
+          x += (target.x - x) * pull;
+          y += (target.y - y) * pull - 26 * Math.sin(k * Math.PI);
+        }
+        else art.ellipse(c, ground.x + f.x, ground.y + f.y + 1, Math.max(2, 5 - f.z / 12), 2, '#00000038');
+        coinSprite(c, x, y, game.clock * 15 + i * 1.9, 2, 1);
+      }
+    },
     // a monster falls: a flash, a ring of dust and chips thrown away from the killing blow
     burst(game, e, t) {
       const c = game.ctx, at = game.screen(e.to, 10), big = e.big ? 1.7 : 1;
@@ -863,6 +987,7 @@
     for (const person of game.residents) if (person.hp > 0) add(person, 12, person.role === 'priest' ? 40 : 28, 0.55);
     if (game.elemental?.hp > 0) add(game.elemental, 16, 40, 0.6, '160,220,140');
     for (const item of game.loot) if (item.kind === 'tokens') add(item, 6, 30, 0.7, '190,140,255');
+    for (const item of game.loot) if (item.kind === 'coins') add(item, 6, 28, 0.65, '255,205,90');
     for (const shot of game.shots) if (shot.spell || shot.hostile) add(shot, 20, 24, 0.6, shot.hostile ? '200,110,230' : '170,140,255');
     if (game.dragon) add(game.dragon.landing || game.camp, 20, 110, 0.9);
     for (const { zone, spell } of visibleSpells) {
@@ -1050,7 +1175,7 @@
       else if (key === 'groundFire') spellSquare(game, point, rule.half, edge, fill);
       else circle(game, point, rule.radius || 17, edge, fill);
     }
-    if (game.crystalPickups.length || game.loot.some(item => item.kind === 'tokens' && distance(item, game.player) < CRYSTAL_PICKUP_RADIUS + 45)) {
+    if (game.crystalPickups.length || game.loot.some(item => (item.kind === 'tokens' || item.kind === 'coins') && distance(item, game.player) < CRYSTAL_PICKUP_RADIUS + 45)) {
       circle(game, game.player, CRYSTAL_PICKUP_RADIUS, '#c9a5ee6e');
     }
     // with the workshops page open, the empty fixed spots around the camp are outlined and named
@@ -1175,8 +1300,10 @@
         return caption(game, p, PARTS.battle, '#ffc5bb', 29);
       }
       if (item.kind === 'tokens') return art.crystal(c, p, game.clock, item.amount);
-      art.rect(c, p.x - 3, p.y - 5, 6, 6, GOLD);
-      art.rect(c, p.x - 1, p.y - 7, 2, 10, '#f5dacc');
+      // the king's coins: drawn by the spill effect until they settle, then lying where they landed
+      if (item.age !== undefined && item.age < COIN_SETTLE) return;
+      const seed = coinSeed(item);
+      restSpots(item).forEach((spot, i) => groundCoin(game, c, p, seed, i, spot.x, spot.y));
     });
     for (const person of game.residents) add(person, p => {
       art.actor(c, p, person, person.merchant ? 'merchant' : person.role === 'priest' ? 'chaplain' : person.role, game.clock);
@@ -1396,5 +1523,5 @@
     } else art.ellipse(c, game.pointer.x, game.pointer.y, 5, 5, null, edge);
   }
 
-  root.LongNightWorldView = { world };
+  root.LongNightWorldView = { world, coinSprite, coinGlow };
 })(globalThis);
