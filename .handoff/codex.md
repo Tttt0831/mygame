@@ -1,23 +1,16 @@
 # Codex 进度
 
-## 当前 · 2026-12-13 22:50（北京时间）
+## 正在进行 · 2026-12-14 17:21（北京时间）
 
-- 已将 Claude Code 的游戏提交 `ac02c16`（发布快照 `a4d192c`，已从 GitHub 确认）发布到[原公开试玩站第 20 版](https://the-long-night-home.tanghaiqian0831.chatgpt.site/)。Sites 源码提交 `862a8f4d66eb4781418364ae9ee27b492e45f31b`，沿用原留言数据库。
-- 本次同步 15 个站点文件，包括 `src/ui/campaign-map.js` 和 `index.html`。上线十章主线、征途地图、新操作、战斗特效、攻城车和招募调整。Edge 两轮各通过 548 项，实际键盘验证从主菜单进入征途地图和第一章。Worker 启动页、地图脚本、图鉴和留言路由检查通过。README 已同步公开版本与章节说明。
+- 按用户要求将最新工作区推送 GitHub 和原公开站。已核对 Claude 的更新，采用最终两点建墙（取消矩形和连续拐点），带上防区、自动升阶、巢主亲征、首领调参、音效与自动试玩工具。更新 .gitignore、README 和交接记录。
 
-- 已将合并提交 `ac3d210`（本地发布快照 `570736a`）同步到[原公开试玩站第 19 版](https://the-long-night-home.tanghaiqian0831.chatgpt.site/)。Sites 源码提交为 `5869c51a2071658b0198d3a6fc2bb356e2949d88`，沿用原留言数据库。
-- 已上线首领远征限定、血月巨人从 2,000 生命起每轮加 200、夜间领工具，以及 Claude Code 的怪物分离、动作和夜间守墙。部署包更新了 `src/game/`、`src/world/threats.js`、`art/sprites/{bosses,creatures}.js` 共九个文件。本地 Edge 两轮各通过 506 项，抽查 32 张随机地图的巨人生成与可达性，核对了 Worker 游戏、图鉴和留言路由。
+## 当前 · 2026-12-14 09:49（北京时间）
 
-- 农舍取消已推送 GitHub `main`（`325dcb2`），并发布到[原公开试玩站第 18 版](https://the-long-night-home.tanghaiqian0831.chatgpt.site/)。Sites 源码提交为 `0a8f4e9959513a05d1ed62d86638ad4d36f07b63`。
-- Esc、右键和触屏按钮可退出选址，C 或附近的互动按钮可撤销未完工农舍或升阶施工。撤销建造会释放四格地并恢复原有杂草，撤销升阶会退款。改动在 `src/game/{realm,settlement}.js`、`src/ui/{view,world-view}.js`、`GAME_DESIGN.md` 和 `tests/realm.html`。Edge 连续三轮各通过 493 项，打包检查确认四个更新的脚本均可由 Worker 返回。
+- 本地完成上手和节奏更新。新增 `src/game/journey.js`，在 `src/game/{realm,recruitment,rules,save,settlement,simulation,tutorial}.js`、`src/ui/{view,world-view,campaign-map}.js`、`src/world/map.js`、`src/audio/music.js`、`src/browser/main.js`、`index.html` 中接入第一章引导、首夜保障、倍速、战绩与黎明战报、六类可选事件、第 6–10 章特殊规则。修复征途地图存档被识别成空档，处理护卫失去救援目标。已同步 `README.md`、`GAME_DESIGN.md`、`tests/realm.html`。
+- 验证期间发现旧的魔窟反击用例会被随机动物挡住法术，在测试中清空猎物后，180 次专项模拟均正常。Edge 连续五轮各 578 项通过，十章画面、按键、暂停开关、事件弹窗、昼夜提示无脚本错误。40 张随机地图的一弓一工开局均有首笔收入、守过第一夜且至少 6 魔晶。第一章第 4 日国王不出手，普通兵种各半，6、8、10、12 人组各测六次，分别赢 0、0、5、6 次。Worker 打包 42 个文件，检查首页、新模块、音频、地图与图鉴成功。
+- 仅本地，未提交、推送或发布。下一步完整人工计时，重点记录第一章攒齐 10–12 人和终章备战时长。再发布时同时带上本地配乐和第四章心核，先核对 Claude 进度。
 
-- 12 月 11 日晚版已推送 GitHub `main`，游戏代码提交 `cfb2a4c6c2c37f8f538fe83ef706eb2c00c00e22`。同一份游戏代码已发布为 [公开 Sites 第 17 版](https://the-long-night-home.tanghaiqian0831.chatgpt.site/)，Sites 源码提交 `19d29059f330a9a3460ada8a2e33cdb452d5b346`。
-- 已上线可远征的小型魔窟、血月波次、法杖射程与施法消耗、战士血量与农舍调整，以及第 7 课的魔晶拾取和施法消耗提示。Edge 两轮各通过 487 项，核对了启动页、小型魔窟图鉴、Worker 打包和留言接口。原留言数据库沿用。
+## 最近交接
 
-- 公开 Sites 第 16 版已发布。第 7 课改为循标记走近地上的魔晶，使用正式拾取流程入账后引导回篝火唤醒法杖。此前该课开局直接把魔晶放进余额。
-- 修改 `src/game/tutorial.js` 和 `tests/realm.html`。Edge 连续两轮各通过 475 项，另验证 20 张随机地图的魔晶可达与自动拾取。Worker 已核对教程脚本，Sites 源码提交为 `6423ab707224dbc2d915f68137da7f24481210d2`。
-
-
-## 下一次接手时
-
-- 接手前对照 Claude Code 的进度页与最新提交。
+- 2026-12-14 09:06 本地重编七段原创配乐，新增 `src/audio/{score,music}.js`，接入浏览器入口、样式与音量设置，已验证音频输出、暂停、后台和刷新恢复。12 月 13 日晚本地改为第四章主巢决战破核必掉一枚暮巢心核，拾取后过关，普通远征不破核。
+- 公开试玩仍为[第 20 版](https://the-long-night-home.tanghaiqian0831.chatgpt.site/)，包含 Claude Code 的 `ac02c16`，GitHub 发布快照 `a4d192c`，Sites 源码提交 `862a8f4d66eb4781418364ae9ee27b492e45f31b`。沿用原留言数据库。

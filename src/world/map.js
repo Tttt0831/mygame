@@ -89,9 +89,16 @@
     return [x, y];
   }
 
-  function cornerRegion(rows) {
+  function cornerRegion(rows, pass) {
     for (let attempt = 0; ; attempt++) {
       const { cliffs, sea } = cornerTerrain(rows);
+      if (pass) {
+        // Parallel ridges leave a three-tile gap on the main approach.
+        for (let x = 21; x <= 40; x++) {
+          if (x >= 28 && x <= 30) continue;
+          for (let y = 34; y <= 36; y++) cliffs.add(index(x, y));
+        }
+      }
       const camp = CORNER.camp;
       const cave = landSpot(cliffs, ...CORNER.cave, 3);
       const lairs = CORNER.lairs.map(([x, y]) => landSpot(cliffs, x, y, 2));
@@ -123,8 +130,8 @@
     }
   }
 
-  function region(rows = REALM_ROWS, layout = 'classic') {
-    const corner = layout === 'corner' ? cornerRegion(rows) : null;
+  function region(rows = REALM_ROWS, layout = 'classic', pass = false) {
+    const corner = layout === 'corner' ? cornerRegion(rows, pass) : null;
     const campCell = corner ? corner.camp : index(50, Math.floor(rows / 2));
     const campRow = Math.floor(campCell / COLS), campCol = campCell % COLS;
     const regions = [[15, 6], [57, -17], [88, -4]];

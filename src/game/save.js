@@ -29,7 +29,7 @@
       const save = JSON.parse(game.storage.getItem(slotKey(slot)));
       if (!save || save.version !== 1 || !Array.isArray(save.exploration) ||
         ![COLS * ROWS, COLS * REALM_ROWS, COLS * CORNER_ROWS].includes(save.exploration.length) ||
-        !['playing', 'safe', 'won'].includes(save.state)) return null;
+        !['playing', 'safe', 'won', 'campaign'].includes(save.state)) return null;
       if (save.phase === 'clear') {
         // Old checkpoints in the dawn window already settled interest.
         save.phase = 'day';
@@ -56,7 +56,7 @@
       huntCheckAt, huntNav, huntStuck, skippedPrey, skipPreyUntil, ...rest }) => rest;
     const { altar, ...map } = game.map;
     const save = {
-      version: 1, state: game.state, chapter: game.chapter, story: !!game.story, stageClear: game.stageClear || 0, clearedStage: game.clearedStage || 0, caveFelled: !!game.caveFelled,
+      version: 1, journey: game.journey, state: game.state, chapter: game.chapter, story: !!game.story, stageClear: game.stageClear || 0, doom: game.doom ? { ...game.doom, hazard: null, impact: null } : null, clearedStage: game.clearedStage || 0, caveFelled: !!game.caveFelled,
       safe: game.safe, residentId: game.residentId,
       warriorBaseHp: ROLES.warrior.hp, raiderBalance: 1,
       wildlifeBaseHp: { deer: WILDLIFE.deer.hp, bear: WILDLIFE.bear.hp },
@@ -126,7 +126,10 @@
         'spawnClock', 'loot', 'gathering', 'parts', 'exploreCargo', 'foundation', 'bank', 'merchantSite', 'coins',
         'tokens', 'keptTokens', 'staff', 'magic', 'relocations', 'deaths', 'bossWins', 'startedAt']) game[key] = s[key];
       game.story = !!s.story;  // campaigns from before the story chapters keep the old chapter 1
+      game.atlasPick = s.state === 'campaign' ? s.chapter : null;
+      Object.assign(game.journey, s.journey);
       game.stageClear = s.stageClear || 0;
+      game.doom = s.doom ? { ...s.doom } : null;
       game.clearedStage = s.clearedStage || 0;
       game.caveFelled = !!s.caveFelled;
       game.dragon = s.dragon;
@@ -242,6 +245,7 @@
       game.raid = s.raid && { ...s.raid, target: nestById(s.raid.target), team: s.raid.team.map(byId).filter(Boolean),
         reinforcementsCalled: s.raid.reinforcementsCalled ?? s.raid.bossCalled ?? false };
       root.LongNightExpedition.restore(game);
+      root.LongNightDoom.restore(game);
       game.retireInactiveBosses();
       const giantHealth = root.LastStandThreats.bloodCyclopsHealth(game.bloodGiantDay || game.day);
       for (const enemy of game.enemies) {
@@ -254,6 +258,7 @@
       game.wallAlerts = new Map(game.night ? s.wallAlerts || [] : []);
       game.syncGates();
       for (const person of game.residents) if (person.hp <= 0) game.recordResidentLoss(person);
+      if (game.stage) root.LongNightJourney.updateGuide(game);
       game.notice('已从最近的存档继续');
     } catch (_) { game.resetRealm([]); game.state = 'menu'; game.checkpoint = null; game.notice('存档无法读取'); }
   }

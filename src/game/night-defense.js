@@ -109,7 +109,7 @@
   function recordWallHit(game, wall, tile, previous) {
     if (!game.night || previous <= wall.hp) return;
     const breach = wall.hp <= 0;
-    if (!breach && wall.hp > Math.ceil(wall.rank * 6 / 3)) return;
+    if (!breach && wall.hp > Math.ceil(root.LongNightRules.wallMaxHp(wall) / 3)) return;
     const pending = game.wallAlerts.get(tile);
     game.wallAlerts.set(tile, { x: wall.x, y: wall.y, cell: tile, tiles: wall.tiles || [tile],
       kind: breach ? 'breach' : 'critical', time: breach ? 18 : 6 });
@@ -119,7 +119,7 @@
   function updateAlerts(game, dt) {
     for (const [tile, alert] of game.wallAlerts) {
       const wall = game.walls.get(tile);
-      const repaired = alert.kind === 'critical' && (!wall || wall.hp > Math.ceil(wall.rank * 6 / 3));
+      const repaired = alert.kind === 'critical' && (!wall || wall.hp > Math.ceil(root.LongNightRules.wallMaxHp(wall) / 3));
       const closed = alert.kind === 'breach' && alert.tiles.every(i => game.nav.blocked(i));
       if ((alert.time -= dt) <= 0 || repaired || closed) game.wallAlerts.delete(tile);
     }

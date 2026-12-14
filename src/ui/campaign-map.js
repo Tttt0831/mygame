@@ -256,7 +256,9 @@
     let y = 146;
     for (const line of wrap(c, stage.brief || '', w - 40, 13)) { text(c, line, x + 20, y, 13, INK); y += 19; }
     y += 8;
-    const rows = [['过关目标', stage.goalText || '集齐四件部件，召龙撤离'], ['营地上限', (stage.campMax || 4) + ' 级']];
+    const times = ['10–15', '15–20', '20–30', '30–40', '40–50', '40–55', '40–55', '40–55', '40–55', '50–60'];
+    const rows = [['过关目标', stage.goalText || '集齐四件信物，召龙撤离'],
+      ['营地与时长', (stage.campMax || 4) + ' 级上限 · 预计 ' + times[chapter - 1] + ' 分钟']];
     if (stage.news) rows.push(['本章新开', stage.news]);
     if (stage.threat) rows.push(['新的威胁', stage.threat]);
     if (stage.hp) rows.push(['怪物强度', difficulty(stage)]);

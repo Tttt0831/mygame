@@ -12,6 +12,10 @@
   <footer class="help">
     <span class="key-guide">WASD 移动 · 左键/空格攻击，按住连射 · Q/E 法术 · F 互动 · B 营地 · Esc 暂停</span>
     <nav aria-label="游戏资源">
+      <div class="music-controls" role="group" aria-label="游戏音乐">
+        <button type="button" id="mute-music" aria-label="播放音乐">♫ 播放</button>
+        <input id="music-volume" type="range" min="0" max="100" value="45" aria-label="音乐音量">
+      </div>
       <a href="art/index.html" target="_blank" rel="noopener">像素图鉴</a>
       <button type="button" id="open-feedback">试玩留言</button>
     </nav>
@@ -39,12 +43,16 @@
   <script src="src/world/threats.js"></script>
   <script src="src/game/simulation.js"></script>
   <script src="src/game/settlement.js"></script>
+  <script src="src/game/fortifications.js"></script>
   <script src="src/game/expedition.js"></script>
+  <script src="src/game/impact.js"></script>
+  <script src="src/game/doom.js"></script>
   <script src="src/game/night-defense.js"></script>
   <script src="src/game/save.js"></script>
   <script src="src/game/tutorial.js"></script>
   <script src="src/game/spells.js"></script>
   <script src="src/game/recruitment.js"></script>
+  <script src="src/game/journey.js"></script>
   <script src="src/game/realm.js"></script>
   <script src="art/sprites/theme.js"></script>
   <script src="art/sprites/pixels.js"></script>
@@ -63,6 +71,9 @@
   <script src="src/ui/title-scene.js"></script>
   <script src="src/ui/campaign-map.js"></script>
   <script src="src/ui/view.js"></script>
+  <script src="src/audio/score.js"></script>
+  <script src="src/audio/music.js"></script>
+  <script src="src/audio/sfx.js"></script>
   <script src="src/browser/main.js"></script>
   <script src="src/browser/feedback.js"></script>
 </body>

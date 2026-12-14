@@ -11,12 +11,16 @@
   <script src="../src/world/threats.js"></script>
   <script src="../src/game/simulation.js"></script>
   <script src="../src/game/settlement.js"></script>
+  <script src="../src/game/fortifications.js"></script>
   <script src="../src/game/expedition.js"></script>
+  <script src="../src/game/impact.js"></script>
+  <script src="../src/game/doom.js"></script>
   <script src="../src/game/night-defense.js"></script>
   <script src="../src/game/save.js"></script>
   <script src="../src/game/tutorial.js"></script>
   <script src="../src/game/spells.js"></script>
   <script src="../src/game/recruitment.js"></script>
+  <script src="../src/game/journey.js"></script>
   <script src="../src/game/realm.js"></script>
   <script src="../art/sprites/theme.js"></script>
   <script src="../art/sprites/pixels.js"></script>
@@ -764,6 +768,8 @@
     const toNest = awayFromNest + Math.PI;
     const fromNest = reach => ({ x: firstNest.x + Math.cos(awayFromNest) * reach, y: firstNest.y + Math.sin(awayFromNest) * reach });
     Object.assign(threatGame.player, fromNest(445));
+    // This test requires a clear shot at the cave. A randomly placed animal can intercept it.
+    threatGame.herds.length = 0;
     const originalHealth = firstNest.hp;
     threatGame.shoot(threatGame.player, toNest, 630, '');
     check('国王未唤醒的法杖普攻伤害为一点', threatGame.shots[0].damage === 1);
@@ -1049,11 +1055,14 @@
     fortGame.nav.invalidate();
     const maintenanceBuilder = fortGame.makeResident(citadel, 'builder', undefined, true);
     maintenanceBuilder.tier = 1;
-    fortGame.walls.get(post).hp = 2;
+    const gateMax = LongNightRules.wallMaxHp(fortGame.walls.get(post));
+    check('营门耐久是同级城墙的 4 倍', gateMax === 24 && fortGame.walls.get(post).hp === 24 &&
+      LongNightRules.wallMaxHp({ rank: 3, gateId: post }) === 72 && LongNightRules.wallMaxHp({ rank: 3 }) === 18);
+    fortGame.walls.get(post).hp = gateMax - 4;
     const repair = fortGame.queueMaintenance(maintenanceBuilder);
     check('工程金优先预留给受损营门', repair?.cell === post && repair.kind === 'repair' && fortGame.maintenanceFund === 8);
     fortGame.finishPlan(repair);
-    check('修复完成恢复整座营门的耐久', fortGame.walls.get(post).hp === 6);
+    check('修复完成恢复整座营门的耐久', fortGame.walls.get(post).hp === gateMax);
     const improvement = fortGame.queueMaintenance(maintenanceBuilder);
     check('高级建筑师可从工程金按 2 金安排升阶', improvement?.kind === 'stone' && improvement.cost === 2 && fortGame.maintenanceFund === 6);
     Object.assign(fortGame.player, center(improvement.cell));
@@ -1934,7 +1943,7 @@
     const finalBoss = court.nestGuards(court.raid.target).find(e => e.finalBoss);
     const full = finalBoss?.hp;
     court.hitEnemy(finalBoss, 12, court.player);
-    check('决战首领生命大幅增加并始终可被命中', court.raid.stage === 'boss' && full >= 4000 && finalBoss.hp === full - 12);
+    check('决战首领生命大幅增加并始终可被命中', court.raid.stage === 'boss' && full >= 2800 && finalBoss.hp === full - 12);
     court.raid.supportWait = 0;
     court.updateArmy(0);
     check('决战首领存活时每次只召来 3 至 5 只援军', finalBoss.hp > 0 &&
@@ -2813,14 +2822,14 @@
     }
     lineGame.nav.invalidate?.();
     const straight = lineGame.linePath(tileAt(-3, -4), tileAt(3, -4)), slant = lineGame.linePath(tileAt(-3, -4), tileAt(2, -7));
-    check('Shift 连墙：两点间是直线，斜线按格走成没有斜缝的台阶', straight.length === 7 && straight.at(-1) === tileAt(3, -4) &&
+    check('连续绘制两点间是直线，斜线按格走成没有斜缝的台阶', straight.length === 7 && straight.at(-1) === tileAt(3, -4) &&
       slant.length === 9 && slant[0] === tileAt(-3, -4) && slant.at(-1) === tileAt(2, -7) &&
       slant.every((t, k) => !k || [1, COLS].includes(Math.abs(t - slant[k - 1]))));
     lineGame.createWall(tileAt(0, -4));
     const lineBefore = lineGame.coins, lineCount = lineGame.plans.size;
     const lineView = lineGame.inspectLine('wall', center(tileAt(-3, -4)), center(tileAt(3, -4)));
     const lineMade = lineGame.planLine('wall', center(tileAt(-3, -4)), center(tileAt(3, -4)));
-    check('拖动连墙：一次规划一排，已有的墙自动跳过，按段扣费', lineView.plans.length === 6 && !lineView.plans.some(p => p.i === tileAt(0, -4)) &&
+    check('点选连墙一次规划一排，已有的墙自动跳过，按段扣费', lineView.plans.length === 6 && !lineView.plans.some(p => p.i === tileAt(0, -4)) &&
       !lineView.skipped.some(p => p.i === tileAt(0, -4)) && lineMade === 6 && lineGame.plans.size === lineCount + 6 &&
       lineBefore - lineGame.coins === lineView.cost && lineView.cost === 6 * lineGame.planPrice('wall'));
     const extend = lineGame.inspectLine('wall', center(tileAt(-3, -4)), center(tileAt(5, -4)));
@@ -2835,18 +2844,24 @@
     lineGame.coins = 90;
     const corners = [tileAt(-4, -3), tileAt(4, -3), tileAt(4, 3)].map(t => lineGame.screen(center(t)));
     const chainCount = lineGame.plans.size;
-    lineGame.keys.add('ShiftLeft');
-    lineGame.pointerDown(corners[0].x, corners[0].y, 1, false, 0);
-    const afterFirst = lineGame.plans.size;
-    lineGame.pointerDown(corners[1].x, corners[1].y, 1, false, 0);
-    lineGame.pointerDown(corners[2].x, corners[2].y, 1, false, 0);
-    const afterChain = lineGame.plans.size, chainKept = !!lineGame.wallChain;
-    lineGame.keyUp('ShiftLeft');
+    const click = (p, button = 0) => lineGame.pointerDown(p.x, p.y, 1, false, button);
+    click(corners[0]);
+    const afterStart = lineGame.plans.size, started = lineGame.wallChain?.last === tileAt(-4, -3);
+    click(corners[1]);
+    const afterLine = lineGame.plans.size, closed = !lineGame.wallChain;
+    click(corners[1]); click(corners[2]);
+    const afterSecond = lineGame.plans.size;
     const single = lineGame.screen(center(tileAt(-6, 3)));
-    lineGame.pointerDown(single.x, single.y, 1, false, 0);
-    check('按住 Shift 依次点拐点连成折线，第一下就是单墙；松开 Shift 结束，单击仍只建一段',
-      afterFirst === chainCount + 1 && afterChain === chainCount + 11 && chainKept && lineGame.wallChain === null &&
-      lineGame.plans.size === afterChain + 1 && !!lineGame.planAt(tileAt(4, 3)) && !!lineGame.planAt(tileAt(-6, 3)));
+    click(single);
+    click(single, 2);
+    const dropped = !lineGame.wallChain && lineGame.buildMode === 'wall' && lineGame.plans.size === afterSecond;
+    click(single); click(single);
+    check('建墙两次点击：第一下只定起点，第二下定终点下单；右键取消起点；同一格点两下建单墙',
+      afterStart === chainCount && started && afterLine === chainCount + 7 && closed && afterSecond === chainCount + 11 &&
+      dropped && lineGame.plans.size === afterSecond + 1 && !!lineGame.planAt(tileAt(4, 3)) && !!lineGame.planAt(tileAt(-6, 3)));
+    lineGame.keyDown('Escape');
+    check('Esc 退出建墙', !lineGame.buildMode && !lineGame.wallChain);
+    lineGame.buildMode = 'wall';
     const roadGateA = lineGame.planAt(tileAt(0, -3)), roadGateB = lineGame.planAt(tileAt(4, 0));
     check('连墙跨过营地的横竖道路时自动改成营门，门柱顺着墙线', roadGateA?.kind === 'gate' && roadGateB?.kind === 'gate' &&
       roadGateA.tiles.join() === [tileAt(-1, -3), tileAt(0, -3), tileAt(1, -3)].join() &&
@@ -3054,6 +3069,188 @@
     const poor = lineGame.inspectLine('wall', center(tileAt(-5, 6)), center(tileAt(5, 6)));
     check('金币不够时只规划买得起的几段，其余标红跳过', poor.plans.length === Math.floor(3 / lineGame.planPrice('wall')) &&
       poor.skipped.some(p => p.problem === '金币不足'));
+    {
+      let fortSave;
+      const fort = new LastStandRealm.Realm(document.createElement('canvas'), {
+        getItem: () => fortSave, setItem: (_, json) => { fortSave = json; }
+      });
+      fort.restart();
+      const t = (x, y) => fort.camp.cell + COLS * y + x, pt = (x, y) => center(t(x,y));
+      const controls = () => LastStandRealmView.buttons(fort);
+      const press = label => controls().find(b => b.title === label).run();
+      const touch = (x,y) => {
+        const p = fort.screen(pt(x,y));
+        fort.pointerDown(p.x, p.y, 7, true, 0);
+        fort.pointerUp(7, true);
+      };
+      const reset = () => {
+        fort.walls.clear();
+        fort.plans.clear();
+        fort.nav.invalidate();
+        fort.wallHistory = [];
+        fort.coins = 200;
+        fort.setPanel('construction');
+        press('木墙');
+      };
+      fort.camera.x = fort.camp.x - 480;
+      fort.camera.y = fort.camp.y - 300;
+      fort.map.ruins.clear();
+      fort.map.brush.clear();
+      for (let y=-9; y<=9; y++) for (let x=-9; x<=9; x++) {
+        fort.exploration.reveal(pt(x,y));
+        if (x || y) fort.claimed.delete(t(x,y));
+      }
+      reset();
+      touch(-4,-5);
+      check('第一下只定起点，不扣钱', fort.wallChain?.last === t(-4,-5) && !fort.plans.size && fort.coins === 200);
+      const skew = pt(3,-4);
+      check('默认吸附到水平线', fort.snapWall(skew) === t(3,-5));
+      fort.keyDown('ShiftLeft');
+      check('Shift 临时精确落点', fort.snapWall(skew) === t(3,-4));
+      fort.keyUp('ShiftLeft');
+      touch(4,-5);
+      touch(4,-5);
+      touch(4,5);
+      check('触屏两点一段，跨路自动留门', fort.planAt(t(0,-5))?.kind === 'gate' && fort.planAt(t(4,0))?.kind === 'gate' && !fort.wallChain);
+      press('撤销');
+      check('撤销最近一段', !fort.wallChain && !fort.planAt(t(4,0)) && fort.planAt(t(0,-5)));
+      press('撤销');
+      check('再撤销一段全部退款', !fort.wallChain && !fort.plans.size && fort.coins === 200);
+      touch(1,5);
+      touch(5,5);
+      const activeWall = fort.planAt(t(2,5));
+      activeWall.work = .2;
+      fort.finishPlan(fort.planAt(t(3,5)));
+      fort.cancelPlan(pt(4,5));
+      fort.plan('wall', pt(4,5));
+      press('撤销');
+      check('仅退同批未开工的墙，保留施工中、已完工和同格新单', fort.plans.size === 2 && fort.coins === 194 &&
+        fort.planAt(t(2,5)) === activeWall && fort.walls.has(t(3,5)) && fort.planAt(t(4,5)));
+      reset();
+      const side = (a, b) => { touch(...a); touch(...b); };
+      side([-5,-5],[5,-5]); side([5,-5],[5,5]); side([-5,5],[-5,-5]);
+      touch(5,5);
+      const quote = fort.wallPreview(pt(-5,5));
+      fort.draw();
+      check('最后一边预览闭合后的防区，门柱不重复收费，预测防区不影响实际防守', fort.plans.size === 25 &&
+        quote.plans.length === 7 && quote.plans.filter(p => p.along).length === 1 && quote.cost === 17 &&
+        quote.defense.area?.size === 81 && !fort.defenseArea.size && fort.coins === 141);
+      fort.claimed.add(t(3,5));
+      const gap = fort.wallPreview(pt(-5,5));
+      check('地块被占后提示准确缺口，不谎报闭合', gap.defense.gaps?.includes(t(3,5)) && !gap.defense.area);
+      fort.claimed.delete(t(3,5));
+      fort.satelliteNests.push(pt(2,2));
+      check('围入小巢时防区预览失效', fort.wallPreview(pt(-5,5)).defense.nest);
+      fort.satelliteNests.pop();
+      press('取消起点');
+      check('取消起点不扣款', !fort.wallChain && fort.plans.size === 25 && fort.coins === 141);
+      side([5,5],[-5,5]);
+      check('四边连成一圈：32 项、四座营门共 76 金', fort.plans.size === 32 && fort.coins === 124 &&
+        [...fort.plans.values()].filter(p => p.kind === 'gate').length === 4);
+      fort.updateDefense();
+      for (const plan of [...fort.plans.values()]) fort.finishPlan(plan);
+      fort.updateDefense();
+      check('白天营门开放，建好围墙时提示夜间围合', fort.fortClosed && !fort.defenseArea.size && /防区已形成/.test(fort.message));
+      fort.changePhase('night');
+      fort.updateDefense();
+      check('闭门后实际防区和报价时预测一致', fort.defenseArea.size === quote.defense.area.size &&
+        [...fort.defenseArea].every(i => quote.defense.area.has(i)));
+      fort.changePhase('day');
+      fort.removeWallAt(t(0,-5));
+      check('整座门被毁后标出三格缺口', fort.wallPreview().defense.gaps?.length === 3);
+      reset();
+      for (let x=-4;x<=4;x++) fort.nav.cliffs.add(t(x,-4));
+      fort.nav.invalidate();
+      check('靠近崖壁边缘时能吸附', fort.snapWall({ ...pt(0,-3), y: pt(0,-3).y - 16 }) === t(0,-4));
+      fort.planLine('wall',pt(-4,-3),pt(-4,5));
+      fort.planLine('wall',pt(4,-3),pt(4,5));
+      fort.planLine('wall',pt(-4,5),pt(4,5));
+      check('三条墙借崖壁形成预计防区', fort.wallPreview().defense.area?.size === 56);
+      for (let x=-4;x<=4;x++) fort.nav.cliffs.delete(t(x,-4));
+      reset();
+      const ring = [];
+      for (let k=-8;k<=8;k++) ring.push(t(k,-8), t(k,8), t(-8,k), t(8,k));
+      for (const i of ring) fort.nav.cliffs.add(i);
+      fort.nav.invalidate();
+      fort.satelliteNests.push(pt(6,6));
+      fort.planLine('wall',pt(-5,-5),pt(5,-5));
+      const ringed = fort.wallPreview().defense;
+      reset();
+      fort.planLine('wall',pt(-7,-4),pt(7,-4));
+      check('崖壁环绕的区域里墙未闭合时提示未闭合，不误报圈内有巢穴；真把巢穴圈在营地一侧才报',
+        ringed.open && !ringed.nest && fort.wallPreview().defense.nest);
+      for (const i of ring) fort.nav.cliffs.delete(i);
+      fort.satelliteNests.pop();
+      reset();
+      const engineer = fort.makeResident(fort.camp,'builder',undefined,true);
+      engineer.tier = 1;
+      fort.camp.level = 1;
+      fort.residents.push(engineer);
+      fort.workshops.set('builder', { ...pt(-3,-2), cell: t(-3,-2), kind:'builder', tools:0, rank:2 });
+      for (let x=-5;x<0;x++) fort.createWall(t(x,-5));
+      fort.createWall(t(-5,-4));
+      fort.createWall(t(1,-5),true,[t(0,-5),t(1,-5),t(2,-5)]);
+      fort.createWall(t(3,-5));
+      const near = pt(0,-4);
+      check('靠近营门柱和墙头时吸附，触屏可关闭吸附', fort.snapWall({ ...near, y:near.y-16 }) === t(0,-5) &&
+        fort.snapWall({ ...pt(4,-5), x:pt(4,-5).x-16 }) === t(3,-5) &&
+        (press('吸附开'), fort.snapWall({ ...near,y:near.y-16 }) === t(0,-4)));
+      fort.keyDown('Escape');
+      touch(-3,-5);
+      press('整段升级');
+      check('整段升级到转角为止，营门单独升级', fort.plans.size === 5 && fort.coins === 190 &&
+        fort.planAt(t(-5,-5)) && !fort.planAt(t(-5,-4)) && !fort.planAt(t(1,-5)) && !fort.planAt(t(3,-5)));
+      fort.undoWalls();
+      press('单格升级');
+      check('单格升级只收一次钱', fort.coins === 198 && fort.plans.size === 1 && fort.planAt(t(-3,-5))?.kind === 'stone');
+      fort.undoWalls();
+      touch(0,-5);
+      press('升级营门');
+      check('点门柱升级整座营门', fort.plans.size === 1 && fort.planAt(t(1,-5))?.kind === 'stone');
+      fort.undoWalls();
+      fort.openMaintenance();
+      press('存入 10 金');
+      press('只维修');
+      check('工程金可限定只维修', !fort.queueMaintenance(engineer) && fort.coins === 190);
+      press('升至石矮墙');
+      const job = fort.queueMaintenance(engineer);
+      fort.finishPlan(job);
+      for (const wall of fort.walls.values()) { wall.rank = 2; wall.hp = LongNightRules.wallMaxHp(wall); }
+      check('达到指定墙级后停用工程金', !fort.queueMaintenance(engineer) && fort.workshops.get('builder').fund === 8);
+      fort.saveCheckpoint();
+      fort.resume();
+      check('读档保留工程金和目标，清空撤销记录', fort.workshops.get('builder').wallTarget === 2 &&
+        fort.workshops.get('builder').fund === 8 && !fort.wallHistory.length);
+      fort.openMaintenance();
+      press('取回余额');
+      check('取回余额不重复退费', fort.coins === 198 && !fort.workshops.get('builder').fund);
+      fort.modal = null;
+      fort.cancelBuildMode();
+      fort.walls.clear();
+      fort.plans.clear();
+      fort.nav.invalidate();
+      fort.changePhase('night');
+      fort.enemies.length = 0;
+      const origin = pt(0, -20);
+      const pack = [0, 1, 2, 3, 4, 5].map(() => LastStandThreats.makeEnemy(fort, origin, 'grunt'));
+      const runner = LastStandThreats.makeEnemy(fort, origin, 'scout');
+      LastStandThreats.fanWave(fort, [...pack, runner], origin);
+      const fanXs = pack.map(e => e.fan?.x ?? 0);
+      check('夜袭怪先散到营地前一条弧线上的集结点，不再沿同一条路排队，游猎怪照常包抄',
+        pack.every(e => e.fan && distance(e.fan, fort.camp) < distance(origin, fort.camp) - 40) &&
+        Math.max(...fanXs) - Math.min(...fanXs) > 6 * LastStandMap.SIZE && !runner.fan && new Set(pack.map(e => e.packId)).size === 1);
+      Object.assign(pack[0], pack[0].fan);
+      check('先到集结点的怪原地等同伴', fort.assaultWaypoint(pack[0]) === pack[0].fan && pack[0].fanAt != null);
+      fort.clock += 10.5;
+      check('先到者等满 10 秒后整队同时冲锋', fort.assaultWaypoint(pack[0]) === null && pack.every(e => !e.fan));
+      LastStandThreats.fanWave(fort, pack, origin);
+      for (const e of pack.slice(0, 4)) { Object.assign(e, e.fan); fort.assaultWaypoint(e); }
+      const holding = pack.every(e => e.fan);
+      Object.assign(pack[4], pack[4].fan);
+      check('四分之三到齐即一起压上', holding && fort.assaultWaypoint(pack[4]) === null && pack.every(e => !e.fan));
+      fort.enemies.length = 0;
+      fort.changePhase('day');
+    }
     // ---- archers bring the haul home sooner the more they carry ----
     const { huntReturnChance } = LongNightRules;
     const haulArcher = lineGame.makeResident({ x: lineGame.camp.x + 300, y: lineGame.camp.y }, 'archer', undefined, true);
@@ -3166,9 +3363,56 @@
       finish();
       check('第 3 章取回古符并摧毁主巢后完成', halfway && story.state === 'safe' && story.clearedStage === 3);
       next();
+      const cave4 = story.map.nests.find(n => !n.minor);
       check('第 4 章「巢心」营地可到 4 级，由暮翼猎主守主巢', story.chapter === 4 && story.campCap === 4 &&
-        story.bossProfile(story.map.nests.find(n => !n.minor)).kind === 'scout');
-      story.parts.battle = true;
+        story.bossProfile(cave4).kind === 'scout');
+      const expeditionLeader = story.makeResident(story.camp, 'warrior', undefined, true);
+      story.residents.push(expeditionLeader);
+      story.raid = { target: cave4, team: [expeditionLeader], reinforcementsCalled: true };
+      const ordinaryChief = story.spawnBoss(cave4);
+      ordinaryChief.hp = 0;
+      cave4.alert = true;
+      story.bossWins = LongNightRules.BOSS_DROP_LIMIT - 1;
+      story.update(0.05);
+      const coreHp = cave4.hp;
+      const staffShot = { spell: true, source: story.player };
+      story.hitStructure(staffShot, cave4.cell);
+      check('第 4 章普通远征击败首领仍打不动主巢核心，也不掉心核', story.coreDefended(cave4) && cave4.hp === coreHp &&
+        !story.parts.battle && !story.loot.some(item => item.kind === 'battle'));
+
+      const entrance = threats.entry(cave4, story.camp);
+      Object.assign(expeditionLeader, { x: entrance.x, y: entrance.y });
+      story.camp.level = 4;
+      story.bossWins = 0;
+      story.raid = { target: cave4, team: [expeditionLeader], final: true, stage: 'approach' };
+      story.updateArmy(0);
+      for (let wave = 0; wave < LongNightExpedition.WAVE_COUNT; wave++) {
+        for (const guard of story.nestGuards(cave4)) guard.hp = 0;
+        story.updateEnemies(0);
+        story.updateArmy(3);
+      }
+      const decisiveChief = story.nestGuards(cave4).find(enemy => enemy.finalBoss);
+      decisiveChief.hp = 0;
+      story.updateArmy(0);
+      check('第 4 章决战首领倒下后进入破核，心核尚未掉落', story.raid.stage === 'siege' && !story.coreDefended(cave4) &&
+        !story.loot.some(item => item.kind === 'battle') && /摧毁/.test(story.stageProgress()));
+      cave4.hp = 1;
+      story.raid.returning = true;
+      story.hitStructure(staffShot, cave4.cell);
+      check('第 4 章决战撤回后无法从场外打破核心领取奖励', cave4.hp === 1 && !story.loot.some(item => item.kind === 'battle'));
+      story.raid.returning = false;
+      story.hitStructure(staffShot, cave4.cell);
+      story.destroyNest(cave4);
+      const hearts = story.loot.filter(item => item.kind === 'battle');
+      const heart = hearts[0];
+      check('第 4 章首次决战破核必掉且只掉一枚心核，标记在可达地面', cave4.hp === 0 && hearts.length === 1 &&
+        story.tracked === heart && story.exploration.has(heart) && story.nav.field(story.camp.cell, false, true)[heart.cell] >= 0);
+      story.saveCheckpoint();
+      story.resume();
+      const savedHeart = story.loot.find(item => item.kind === 'battle');
+      check('第 4 章心核在存档中保留，拾取前保持本章进行中', savedHeart?.cell === heart.cell && story.tracked?.cell === heart.cell &&
+        !story.parts.battle && !story.stageGoalMet());
+      Object.assign(story.player, { x: savedHeart.x, y: savedHeart.y });
       finish();
       check('第 4 章拿到暮巢心核后完成', story.state === 'safe' && story.clearedStage === 4);
       next();
@@ -3186,6 +3430,221 @@
       const legacy = new LastStandRealm.Realm(document.createElement('canvas'));
       legacy.restart();
       check('没有主线标记的旧战役第 1 章保持原玩法，仍是 3 章', !legacy.stage && legacy.map.nests.length === 3 && legacy.campCap === 4 && legacy.maxChapter === 3);
+    }
+    {
+      let snapshot;
+      const run = new LastStandRealm.Realm(document.createElement('canvas'), {
+        getItem: () => snapshot, setItem: (_, text) => { snapshot = text; }
+      });
+      const chapter = number => {
+        run.story = true;
+        run.chapter = number;
+        run.resetRealm([]);
+      };
+      const ui = () => LastStandRealmView.buttons(run);
+      chapter(1);
+      check('第一章指引可达难民和近处兔穴，暂时收起未用的入口',
+        run.guideTask.id === 'rescue' && run.exploration.has(run.guideTask.target) &&
+        run.herds.some(site => site.kind === 'rabbit' && distance(run.camp, site) <= 295) &&
+        !ui().some(b => ['集合', '技能', '远征'].includes(b.title)));
+      run.openModal('pause');
+      ui().find(b => b.title === '关闭新手引导').run();
+      run.modal = null;
+      run.saveCheckpoint();
+      run.resume();
+      check('存档记住关闭引导并保留快捷操作', !run.guideTask && ui().some(b => b.title === '远征'));
+      run.keyDown('Digit3');
+      run.update(.04);
+      check('三倍速复用三次普通模拟步长', run.speed === 3 && Math.abs(run.startedAt - .12) < .001);
+      run.changePhase('night');
+      check('入夜自动限速为两倍', run.speed === 2);
+      run.hurt(run.player, 1);
+      run.keyDown('Digit3');
+      check('国王受伤立即降速并短暂禁止加速', run.speed === 1);
+      const tile = run.camp.cell + 1, wall = { ...center(tile), rank: 1, hp: 6 };
+      run.walls.set(tile, wall);
+      const raider = { x: wall.x, y: wall.y, kind: 'grunt', strength: 4 };
+      run.attackWall(raider, wall, .1);
+      run.speed = 2;
+      run.attackWall(raider, wall, .1);
+      check('同一怪物多次砸墙，阻挡只计一次、承伤不计溢出，破口恢复原速',
+        wall.blocked === 1 && wall.absorbed === 6 && run.speed === 1 && run.journey.night.walls === 1);
+      const guard = run.makeResident(run.camp, 'archer', undefined, true);
+      run.residents.push(guard);
+      const enemy = LastStandThreats.makeEnemy(run, run.camp, 'grunt');
+      run.hitEnemy(enemy, 999, guard);
+      run.updateEnemies(0);
+      run.collectLoot(0);
+      run.nextDay();
+      run.draw();
+      check('黎明战报、补足魔晶和居民战绩', run.dawnReport.kills === 1 && run.dawnReport.walls === 1 &&
+        run.tokens === 6 && run.dawnReport.crystals === 1 && guard.stats.kills === 1 && guard.stats.damage === enemy.maxHp && guard.stats.days === 2);
+      run.saveCheckpoint();
+      run.resume();
+      check('战绩读档保留，加速读档重置', run.residents[0].stats.kills === 1 && run.speed === 1);
+      chapter(2);
+      run.day = 2;
+      run.phaseLeft = 110;
+      for (const role of ['warrior','archer']) {
+        const escort = run.makeResident(run.camp, role, undefined, true);
+        escort.counted = true;
+        run.residents.push(escort);
+      }
+      run.update(.01);
+      check('第二章首次事件为难民求援', run.journey.event?.kind === 'rescue');
+      run.openModal('encounter');
+      run.draw();
+      ui().find(b => b.title.startsWith('派两名')).run();
+      run.saveCheckpoint();
+      run.resume();
+      check('事件护卫不能同时远征，读档不重置事件', run.raidCandidates().length === 0 && run.journey.event.guards.length === 2);
+      run.enemies.length = 0;
+      for (let i = 0; i < 600 && run.journey.event; i++) run.update(.05);
+      check('两名护卫接回难民后发赏金并归队', !run.journey.event && run.rescues === 1 && run.coins === 33 && run.raidCandidates().length === 2);
+      const soldier = run.residents[0];
+      run.journey.event = { kind: 'rescue', tile: run.camp.cell, person: -99, guards: [soldier.id], accepted: true };
+      check('失去救援目标后护卫归队，不会误入修道院招募队', !LongNightRecruitment.step(run, soldier, .05) &&
+        LongNightJourney.escort(run, soldier, .05) && !run.journey.event && run.raidCandidates().includes(soldier));
+      run.journey.event = { kind: 'trade' };
+      LongNightJourney.choose(run, 'accept');
+      check('商队交易只结算一次', run.coins === 25 && run.tokens === 5 && !run.journey.event);
+      const landmark = run.camp.cell;
+      run.journey.event = { kind: 'relic', tile: landmark, accepted: true };
+      Object.assign(run.player, center(landmark));
+      run.update(.01);
+      check('抵达遗迹获得魔晶并清除追踪', !run.journey.event && run.tokens === 13);
+      run.journey.event = { kind: 'scouts', tile: landmark, accepted: true };
+      run.update(.01);
+      check('侦察只削弱下一次出兵', LongNightJourney.firstWave(run, 9) === 5 && LongNightJourney.firstWave(run, 9) === 9);
+      const bear = run.herds.find(h => h.kind === 'bear');
+      run.journey.event = { kind: 'beast', tile: bear.cell, accepted: true };
+      run.hurtAnimal(bear.animal, run.player, 999);
+      check('猎杀指定巨兽发放额外赏金', run.coins === 37 && !run.journey.event);
+      const wetWall = { ...center(landmark + 1), rank: 1, hp: 6 };
+      run.walls.set(landmark + 1, wetWall);
+      run.journey.event = { kind: 'rain' };
+      run.journey.weather = 'rain';
+      LongNightJourney.choose(run, 'accept');
+      run.changePhase('night');
+      check('提前加固可避免雨损', wetWall.hp === 6 && run.coins === 31 && !run.journey.weather);
+      run.journey.weather = 'rain';
+      LongNightJourney.nightfall(run);
+      check('未加固的墙被暴雨冲刷', wetWall.hp === 4 && !run.journey.weather);
+      chapter(6);
+      check('灰烬平原减少兽穴', run.herds.filter(h => h.kind === 'rabbit').length <= 4);
+      chapter(7);
+      run.showCampaignMap();
+      run.leaveCampaignMap();
+      run.selectSaveSlot(0);
+      check('从征途地图返回封面后读档保留原章节', run.chapter === 7 && run.state === 'campaign' && run.atlasPick === 7);
+      run.beginChapter();
+      run.day = 3;
+      check('暮翼山口第三夜已有空中袭击', run.assaultRoster().filter(role => role === 'bat').length >= 3);
+      chapter(8);
+      const marsh = Array.from({ length: run.nav.length }, (_, i) => i).find(i => LongNightJourney.marsh(run, i) && !run.nav.blocked(i));
+      const worker = run.makeResident(center(marsh), 'builder', undefined, true);
+      Object.assign(worker, center(marsh));
+      run.residents.push(worker);
+      LongNightJourney.update(run, 1);
+      const hurt = worker.hp;
+      run.residents.push(run.makeResident(worker, 'priest', undefined, true));
+      LongNightJourney.update(run, 1);
+      check('沼泽侵蚀与牧师庇护', hurt < 5 && worker.hp === hurt && !worker.corrupted);
+      chapter(9);
+      const rampart = { ...center(run.camp.cell + 1), rank: 1, hp: 6 };
+      run.walls.set(run.camp.cell + 1, rampart);
+      run.startedAt = 120;
+      run.update(.01);
+      check('地震按周期损伤城防', rampart.hp === 3 && run.journey.nextQuake > 230);
+      chapter(10);
+      Object.assign(run.player, { x: run.camp.x, y: run.camp.y });
+      for (const key of Object.keys(LongNightRules.PARTS)) run.collectPart(key);
+      run.summon();
+      run.summon();
+      check('最后的长夜必须坚守，不能提前登龙', run.phase === 'blood' && !run.dragon && run.journey.guardSeconds === 60);
+      run.journey.guardSeconds = .01;
+      run.saveCheckpoint();
+      run.resume();
+      run.update(.05);
+      run.phaseLeft = .01;
+      run.update(.05);
+      run.summon();
+      check('最终夜读档后继续计时，时间到仍为血月并可召龙', run.phase === 'blood' && run.journey.guardSeconds === 0 && !!run.dragon);
+    }
+    {
+      // the reckoning: on night 40 the lord of the nearest main lair marches on the camp with the core
+      let snapshot;
+      const end = new LastStandRealm.Realm(document.createElement('canvas'), {
+        getItem: () => snapshot, setItem: (_, text) => { snapshot = text; }
+      });
+      const { DOOM } = LongNightRules, Doom = LongNightDoom;
+      end.story = true; end.chapter = 3; end.resetRealm([]);
+      const scripted = Doom.day(end);
+      end.chapter = 5; end.resetRealm([]);
+      check('终局只在召龙章节生效，第 1–4 章与教学不触发，默认第 40 夜', scripted === null && Doom.day(end) === DOOM.day && DOOM.day === 40);
+      end.day = 31;
+      const early = Doom.status(end);
+      end.day = 40;
+      check('倒数十天起顶栏预告巢主亲征', early === '巢主亲征 · 9 天后' && Doom.status(end) === '巢主今夜亲征');
+      end.raidFronts('night').forEach(nest => { nest.spawn = 0; });
+      end.changePhase('night');
+      const lord = Doom.boss(end);
+      const rule = LongNightExpedition.BOSS_RULES[lord?.kind];
+      check('入夜巢主携巢心亲征，生命高于远征版并带护卫', Doom.active(end) && lord && lord.hp === Math.round(rule.hp * DOOM.bossScale) &&
+        lord.hp > rule.hp && end.enemies.filter(e => e.doomEscort).length >= 4 && /携巢心亲征/.test(end.message));
+      const before = end.enemies.length;
+      for (const nest of end.map.nests) { nest.spawn = 0; end.checkNest(nest, [], 0.01); }
+      check('终局期间普通夜袭暂停', end.enemies.length === before);
+      end.phaseLeft = 1;
+      LongNightDoom.update(end, 0.1);
+      check('巢心未碎时长夜不结束', end.phaseLeft >= 15);
+      const wallTile = end.camp.cell + 5;
+      end.createWall(wallTile);
+      const rampart = end.walls.get(wallTile);
+      rampart.rank = 3; rampart.hp = 18;
+      end.attackWall(lord, rampart, 0.1);
+      check('巢主攻墙每次 4 点，比普通攻城慢', rampart.hp === 18 - DOOM.wallDamage && lord.cooldown === DOOM.wallCooldown);
+      const hp = lord.hp, tower = { ...center(end.camp.cell + 3), rank: 1, hp: 1, garrison: { id: 1 } };
+      end.hitEnemy(lord, 2, tower, true, 'shot');
+      check('弓塔对巢主造成 3 倍伤害', hp - lord.hp === 2 * DOOM.siegeWeakness);
+      lord.hp = 0;
+      end.updateEnemies(0.01);
+      const heart = Doom.core(end);
+      check('巢主倒下后巢心落地，进入击碎巢心阶段', end.doom.stage === 'core' && heart?.hp === DOOM.coreHp && !end.enemies.includes(lord) && Doom.bar(end).name === '巢心');
+      const heartAt = { x: heart.x, y: heart.y };
+      end.updateEnemies(1);
+      check('巢心不会移动也不会被挤开', heart.x === heartAt.x && heart.y === heartAt.y);
+      end.doom.summonWait = 0;
+      const crowd = end.enemies.length;
+      LongNightDoom.update(end, 0.1);
+      check('巢心定时召来怪物', end.enemies.length > crowd);
+      end.saveCheckpoint();
+      end.resume();
+      check('读档保留终局阶段与巢心', end.doom?.active && end.doom.stage === 'core' && Doom.core(end)?.hp === DOOM.coreHp);
+      Doom.core(end).hp = 0;
+      end.updateEnemies(0.01);
+      check('击碎巢心后怪物溃逃，本章 4 秒后完成', !end.doom.active && end.doom.stage === 'won' && end.stageClear === 4 &&
+        end.enemies.every(e => e.retreated || e.flying));
+      end.changePhase('night');
+      check('终局结束后不会再次触发', !Doom.boss(end) && !end.doom.active);
+      // hit feel: queued sounds, a shake and a hit stop that only the frame loop spends
+      const feel = new LastStandRealm.Realm(document.createElement('canvas'));
+      feel.restart();
+      feel.state = 'playing';
+      feel.sfx = [];
+      LongNightImpact.sound(feel, 'hit', feel.camp);
+      LongNightImpact.sound(feel, 'hit', feel.camp);
+      LongNightImpact.blow(feel, feel.camp, 0.5, 0.1, 'slam');
+      check('打击音效按类型限频，重击带来震屏与顿帧', feel.sfx.filter(s => s.kind === 'hit').length === 1 &&
+        feel.sfx.some(s => s.kind === 'slam') && feel.shake >= 0.5 && feel.hitStop === 0.1);
+      const clock = feel.clock;
+      feel.last = 1000;
+      feel.frame(1016);
+      check('顿帧期间不推进模拟，只消耗真实时间', feel.clock === clock && feel.hitStop < 0.1 && feel.shake < 0.5);
+      const foe = LastStandThreats.makeEnemy(feel, feel.camp, 'grunt');
+      foe.hp = 0;
+      feel.updateEnemies(0.01);
+      check('怪物倒下留下碎屑特效与音效', feel.effects.some(e => e.kind === 'burst') && feel.sfx.some(s => s.kind === 'kill'));
     }
     document.getElementById('result').textContent = JSON.stringify({ passed: checks.length, checks, defenseBenchmark });
   } catch (e) { document.getElementById('result').textContent = JSON.stringify({ failed: e.message, checks, defenseBenchmark }); }

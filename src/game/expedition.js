@@ -14,10 +14,12 @@
     ['scout', 'grunt', 'ash', 'coffin', 'breaker', 'priest', 'scout', 'grunt', 'scout', 'breaker', 'grunt', 'coffin', 'scout', 'ash', 'grunt', 'priest', 'grunt'],
     ['breaker', 'coffin', 'grunt', 'scout', 'priest', 'grunt', 'ash', 'breaker', 'scout', 'coffin', 'grunt', 'breaker', 'scout', 'ash', 'grunt', 'priest', 'scout', 'grunt', 'grunt']
   ];
+  // main-nest bosses brought down to about 3000 (2026-12-14, were 4650 / 4150 / 4350): the bot playtests lost
+  // every chapter-4 final battle
   const BOSS_RULES = {
-    breaker: { hp: 4650, speed: 54, damage: 1.25, recovery: 8, skills: ['震地', '地裂'] },
-    scout: { hp: 4150, speed: 76, damage: 1.15, recovery: 7, skills: ['猎翼俯冲', '三道翼刃'] },
-    priest: { hp: 4350, speed: 56, damage: 1.25, recovery: 8, skills: ['腐化阵', '腐焰环'] }
+    breaker: { hp: 3200, speed: 54, damage: 1.25, recovery: 8, skills: ['震地', '地裂'] },
+    scout: { hp: 2900, speed: 76, damage: 1.15, recovery: 7, skills: ['猎翼俯冲', '三道翼刃'] },
+    priest: { hp: 3050, speed: 56, damage: 1.25, recovery: 8, skills: ['腐化阵', '腐焰环'] }
   };
 
   function active(game, nest) {
@@ -148,6 +150,7 @@
         Object.assign(boss, { x: at.x, y: at.y, route: null });
       }
       raid.impact = { zones: cast.zones, time: 0.35 };
+      root.LongNightImpact?.blow(game, cast.zones[0], 0.55, 0.08, 'slam');
       raid.hazard = null;
       boss.stunned = 0.8;
       raid.pattern = rule.recovery * (boss.hp < boss.maxHp * 0.35 ? 0.8 : 1);
@@ -321,5 +324,5 @@
     game.notice('远征队正在撤回营地');
   }
 
-  root.LongNightExpedition = { FINAL_MIN, RAID_MAX, WAVE_COUNT: WAVES.length, STAGES, SUMMON, active, update, regroup, act, withdraw, restore };
+  root.LongNightExpedition = { BOSS_RULES, prepareSkill, inHazard, FINAL_MIN, RAID_MAX, WAVE_COUNT: WAVES.length, STAGES, SUMMON, active, update, regroup, act, withdraw, restore };
 })(globalThis);

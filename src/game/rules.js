@@ -54,7 +54,7 @@
 
   function residentRecord(person) {
     const { id, role, tier, specialty, merchant } = person;
-    return { id, name: residentIdentity(person), role, tier, specialty, merchant };
+    return { id, name: residentIdentity(person), role, tier, specialty, merchant, stats: person.stats && { ...person.stats } };
   }
   const attackRange = (person, standardArcher = 180) => SPECIALTIES[person.specialty]?.range || (person.role === 'archer' ? standardArcher : 30);
   const MAX_CAMP_LEVEL = 4, PRIEST_PROMOTION_COST = 8;
@@ -69,6 +69,12 @@
   const nightPhase = day => day % BLOOD_CYCLE === 0 ? 'blood' : 'night';
   const bloodMoonsPassed = day => Math.floor(Math.max(0, day - 1) / BLOOD_CYCLE);
   // each blood moon sends two waves: 30 a wave the first time, 10 more a wave every blood moon after (2026-12-11)
+  // The reckoning (2026-12-14): a campaign cannot be stretched out forever. On night `day` the main lair's
+  // lord marches on the camp carrying its core, stronger than the expedition version. Fell the lord, then break
+  // the core it drops, and the chapter is won. Towers and siege carts hit the lord and its core 3 times as hard,
+  // so the camp's defences carry the fight while walls hold the lord in their reach.
+  const DOOM = { day: 40, warn: 10, bossScale: 1.3, damageScale: 1.3, speed: 40, wallDamage: 4, siegeWeakness: 3, wallCooldown: 1.6,
+    siegeDamage: 10, coreHp: 1000, coreSummon: 12, escortFirst: 0.5, escortNext: 0.25, escortEvery: 35 };
   const BLOOD_WAVE = { first: 30, step: 10, waves: 2, interval: 50 };
   const bloodWaveSize = day => BLOOD_WAVE.first + BLOOD_WAVE.step * Math.max(0, Math.floor(day / BLOOD_CYCLE) - 1);
   const CAMP_HEAL_PER_SECOND = 1;
@@ -100,6 +106,9 @@
     3: { level: 4, price: 70, hp: 60, damage: 15, radius: 64, targets: 12, interval: 3.7, range: 255, core: 28 }
   };
   const WALL_BUILD_RATE = 1.75;
+  // A gate spans three tiles and draws the first blows, so it is four times as tough as a wall of the same rank (2026-12-14).
+  const GATE_TOUGHNESS = 4;
+  const wallMaxHp = wall => (wall.rank || 1) * 6 * (wall.gate || wall.gateId != null ? GATE_TOUGHNESS : 1);
   const PLANS = {
     wall: { name: '木墙', level: 0, price: 2, seconds: 4 },
     stone: { name: '升级城墙', level: 1, price: 2, seconds: 5 },
@@ -208,13 +217,13 @@
       campMax: 3, upgrades: ['builderUpgrade', 'archerUpgrade', 'barracksUpgrade'], locked: ['bat'], raidScale: 0.85,
       caveBoss: 2, goal: 'relicCave', goalText: '取回古符 · 摧毁主巢', hint: '找回引龙古符建修道院，再远征主巢击败腐冠祭司并破坏核心' },
     4: { title: '巢心', brief: '暮翼猎主盘踞的主巢深处，跳动着暮巢心核。', news: '分支职业 · 修道院升阶 · 主巢决战', threat: '夜蝠',
-      campMax: 4, caveBoss: 1, goal: 'battle', goalText: '夺取暮巢心核', hint: '四级营地后远征主巢，击败暮翼猎主拿到暮巢心核' },
+      campMax: 4, caveBoss: 1, goal: 'battle', goalText: '夺取暮巢心核', hint: '四级营地后发起主巢决战，击败暮翼猎主并破坏核心，拾取暮巢心核' },
     5: { title: '长夜归途', brief: '四件信物齐聚，祭坛将召来载民远行的飞龙。', news: '全部开放 · 召唤飞龙', threat: '三位巢穴首领', goal: 'evacuate' },
-    6: { title: '灰烬平原', brief: '大火烧过的平原寸草不生，怪物也更加凶悍。', goal: 'evacuate', raidScale: 1.15, hp: 1.15, damage: 1.1 },
-    7: { title: '暮翼山口', brief: '翻越暮翼盘旋的山口，夜袭一波比一波密。', goal: 'evacuate', raidScale: 1.3, hp: 1.3, damage: 1.2 },
-    8: { title: '腐冠沼泽', brief: '沼泽里的腐冠信徒从不安眠。', goal: 'evacuate', raidScale: 1.45, hp: 1.45, damage: 1.3 },
-    9: { title: '裂岩荒原', brief: '裂岩巨兽的故乡，大地本身都在震动。', goal: 'evacuate', raidScale: 1.6, hp: 1.6, damage: 1.4 },
-    10: { title: '最后的长夜', brief: '归途的尽头，迎接最漫长、最黑暗的一夜。', goal: 'evacuate', raidScale: 1.8, hp: 1.8, damage: 1.5 }
+    6: { title: '灰烬平原', brief: '火后的荒野只剩一半兽穴，尽早发展农舍。', rule: 'ash', goal: 'evacuate', raidScale: 1.15, hp: 1.15, damage: 1.1 },
+    7: { title: '暮翼山口', brief: '夜蝠会从第三夜起成群掠过城墙，山口只能绕行。', rule: 'pass', goal: 'evacuate', raidScale: 1.3, hp: 1.3, damage: 1.2 },
+    8: { title: '腐冠沼泽', brief: '腐化湿地逐日扩张，牧师可保护身边的居民。', rule: 'marsh', goal: 'evacuate', raidScale: 1.45, hp: 1.45, damage: 1.3 },
+    9: { title: '裂岩荒原', brief: '每两分钟一次地震，维护城墙并准备第二道防线。', rule: 'quake', goal: 'evacuate', raidScale: 1.6, hp: 1.6, damage: 1.4 },
+    10: { title: '最后的长夜', brief: '在祭坛开启长夜，守住六十秒，召龙撤离。', rule: 'endless', goal: 'evacuate', raidScale: 1.8, hp: 1.8, damage: 1.5 }
   };
   const TEAM_MAX = 3;
   const PHASES = { day: '白昼', night: '夜袭', blood: '血月' };
@@ -222,7 +231,7 @@
 
   root.LongNightRules = { STORY_STAGES, STORY_CHAPTERS, ROLES, PROMOTION_HP, SPECIALTIES, COMBAT, fighterDamage, fighterCooldown, RAID_GUARDS, raidGuardCount, residentMaxHp, residentName, residentIdentity, residentRecord, attackRange, MAX_CAMP_LEVEL, PRIEST_PROMOTION_COST, RIDING,
     HOURS, RAID_WARNING, CAMP_HEAL_PER_SECOND, REFUGEE_REST, REFUGEE_COST, PARTS, CAMP_UPGRADE_COSTS, BLOOD_CYCLE, BLOOD_GROWTH, BLOOD_WAVE, bloodWaveSize, nightPhase, bloodMoonsPassed,
-    BANK_GOAL, MERCHANT_WORKERS, BANK_SITE, FOUNDATION_WORK, BOSS_DROP_LIMIT, WORKSHOPS, WORKSHOP_UPGRADES, BARRACKS_UPGRADE, upgradeFor, SIEGE_RANKS, PLANS, WALL_BUILD_RATE, WILDLIFE, HUNT_RETURN, huntReturnChance,
+    BANK_GOAL, MERCHANT_WORKERS, BANK_SITE, FOUNDATION_WORK, BOSS_DROP_LIMIT, WORKSHOPS, WORKSHOP_UPGRADES, BARRACKS_UPGRADE, upgradeFor, SIEGE_RANKS, DOOM, PLANS, GATE_TOUGHNESS, wallMaxHp, WALL_BUILD_RATE, WILDLIFE, HUNT_RETURN, huntReturnChance,
     FARM_SIZE, FARM_CYCLE, FARM_DELIVERY, FARM_UPGRADES, TOWER_RANKS, STAFF_AWAKEN_COST,
     CRYSTAL_PICKUP_RADIUS, CRYSTAL_PICKUP_FLIGHT, CRYSTAL_PICKUP_FLASH, STAFF_RANGE, SPELLS,
     MAX_CHAPTER, TEAM_MAX, PHASES, CAMP_RANGE, CAMP_ALERT, TOOL_RANGE };

@@ -3,7 +3,10 @@ html, body { margin: 0; min-height: 100%; background: #0f1815; color: #e5ddc4; f
 body { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; padding: 18px; gap: 14px; background: radial-gradient(ellipse at 50% 44%, #26382a, #0f1815 75%); }
 canvas { display: block; width: min(100%, 1120px, calc((100vh - 86px) * 1.6)); aspect-ratio: 8 / 5; background: #1e2c23; outline: 1px solid #756043; box-shadow: 0 25px 70px #0009; touch-action: none; }
 .help { width: min(100%, 1120px); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 18px; color: #b0b9a7; font-size: 13px; }
-.help nav { display: flex; gap: 8px; align-items: center; }
+.help nav { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.music-controls:not([hidden]) { display: flex; gap: 7px; align-items: center; }
+#mute-music { min-width: 68px; padding-inline: 7px; }
+#music-volume { width: 64px; margin: 0; accent-color: #d4a55e; cursor: pointer; }
 .help a, .help button, #feedback button {
   border: 1px solid #756043;
   background: #26352b;
@@ -27,9 +30,11 @@ canvas { display: block; width: min(100%, 1120px, calc((100vh - 86px) * 1.6)); a
 #feedback textarea { resize: vertical; }
 #feedback button:disabled { opacity: .55; cursor: wait; }
 #feedback-status { color: #d7c595; font-size: .9rem; }
-@media (max-width: 700px), (pointer: coarse) {
+@media (max-width: 930px), (pointer: coarse) {
   body { padding: 0; min-height: 100dvh; gap: 8px; }
   .help { justify-content: center; padding: 0 8px 6px; }
+  .help nav { justify-content: center; }
+  .help a, .help button { padding-inline: 7px; }
   .key-guide { display: none; }
   canvas { width: min(100vw, calc((100dvh - 56px) * 1.6)); outline: 0; box-shadow: none; }
 }

@@ -22,7 +22,7 @@
 
     resetSimulation(team) {
       this.resetRuntime();
-      this.map = region(this.regionRows, this.regionLayout);
+      this.map = region(this.regionRows, this.regionLayout, this.stage?.rule === 'pass');
       this.camp = this.map.camp;
       this.camp.level = 0;
       this.camp.hp = this.camp.maxHp = 32;
@@ -440,10 +440,12 @@
       return this.night ? (enemy.heavy ? 120 : 170) : player ? 150 : 140;
     }
 
+    enemyFell(_enemy) {}
+
     updateEnemies(dt) {
       const spellBarriers = [...this.walls.values()].filter(wall => wall.temporary);
       for (const enemy of this.enemies) {
-        if (enemy.hp <= 0 || enemy.retreated) continue;
+        if (enemy.hp <= 0 || enemy.retreated || enemy.doomCore) continue;
         enemy.cooldown -= dt;
         if (enemy.kind === 'wanderer' || enemy.seed || enemy.stunned > 0 || enemy.pounce || enemy.smash || enemy.clubStrike || enemy.retreatTime > 0 ||
           enemy.ashBomb || enemy.cover?.hp > 0) continue;
@@ -488,7 +490,8 @@
           if (enemy.cooldown > 0 || target === this.player && this.player.invuln > 0) continue;
           this.animate(enemy, 'slash', 0.35);
           this.hurt(target, enemy.strength + (enemy.rally > 0 ? 1 : 0));
-          enemy.cooldown = 1.1;
+          // the marching lord swings slowly at the fire itself, leaving the defenders a last window
+          enemy.cooldown = enemy.doomBoss && target === this.camp ? 2 : 1.1;
           if (target === this.player) this.player.invuln = 0.6;
           continue;
         }
@@ -505,12 +508,17 @@
         else if (!wall) enemy.wallCharge = 0;
       }
       this.separateEnemies();
+      const fallen = [];
       this.enemies = this.enemies.filter(enemy => {
         if (enemy.retreated) return false;
         if (enemy.hp > 0) return true;
+        if (this.night && this.journey) this.journey.night.kills++;
+        fallen.push(enemy);
+        if (enemy.doomCore) return false;
         this.loot.push({ x: enemy.x, y: enemy.y, kind: 'tokens', amount: enemy.crystalDrop || (enemy.heavy ? 2 : 1) });
         return false;
       });
+      for (const enemy of fallen) this.enemyFell(enemy);
     }
 
     // Monsters keep their own room (2026-12-11): any two that overlap are pushed apart along the line
@@ -532,6 +540,7 @@
         live.push(e);
       }
       const push = (e, dx, dy) => {
+        if (e.doomCore) return;
         if (e.flying) { e.x += dx; e.y += dy; return; }
         // same body radius as travel(), or a push could wedge a monster where it can no longer walk
         if (this.nav.open(e.x + dx, e.y, 9)) e.x += dx;

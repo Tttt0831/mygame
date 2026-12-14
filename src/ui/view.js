@@ -9,6 +9,8 @@
   const threats = root.LastStandThreats;
   const expedition = root.LongNightExpedition;
   const recruitment = root.LongNightRecruitment;
+  const journey = root.LongNightJourney;
+  const doom = root.LongNightDoom;
   const { COLS, SIZE, WIDTH, clamp, distance } = root.LastStandMap;
   const { world } = root.LongNightWorldView;
   const { titleScene, titleLockup } = root.LongNightTitle;
@@ -212,8 +214,12 @@
     }
     if (game.modal === 'maintenance') return [close,
       button(642, 112, 95, 34, '人员', () => game.openPersonnel('builder')),
-      button(242, 323, 230, 48, game.autoRepair ? '关闭自动维修' : '开启自动维修', () => game.toggleAutoRepair(), '', game.autoRepair),
-      button(488, 323, 230, 48, '购置木槌', () => game.buyTool('builder'), '4 金')];
+      button(218, 219, 255, 43, game.autoRepair ? '关闭自动维修' : '开启自动维修', () => game.toggleAutoRepair(), '', game.autoRepair),
+      button(487, 219, 255, 43, '购置木槌', () => game.buyTool('builder'), '4 金'),
+      ...[5, 10].map((gold, k) => button(218 + k * 176, 309, 172, 42, '存入 ' + gold + ' 金', () => game.depositMaintenance(gold))),
+      button(570, 309, 172, 42, '取回余额', () => game.withdrawMaintenance()),
+      ...['只维修', '升至石矮墙', '升至石高墙'].map((name, k) => button(218 + k * 176, 395, 172, 42, name,
+        () => { game.workshops.get('builder').wallTarget = k + 1; }, '', (game.workshops.get('builder').wallTarget ?? 3) === k + 1))];
     if (game.modal === 'parts') return [close];
     if (game.modal === 'magic') {
       const key = game.selectedSpell, spell = SPELLS[key], rank = game.spellRank(key), next = spell.ranks[rank];
@@ -241,7 +247,20 @@
       return button(210 + i * 285, 222, 254, 64, branch.name, () => game.chooseSpecialty(key),
         branch.cost + (branch.role === 'priest' ? ' 魔晶' : ' 金'), true);
     })];
+    if (game.modal === 'encounter') {
+      const event = game.journey.event;
+      if (!event) return [close];
+      return [close, button(330, 295, 300, 51, event.accepted ? '继续追踪' : journey.encounters[event.kind][2],
+        () => journey.choose(game, 'accept'), '', true),
+        ...(!event.accepted && event.kind === 'rescue' ? [button(330, 355, 300, 48, '派两名护卫 · 3 金', () => journey.choose(game, 'guards'))] : []),
+        button(330, 415, 300, 48, '放弃此次事件', () => journey.choose(game, 'skip'))];
+    }
     if (game.modal === 'pause') return [close,
+      ...(game.stage?.lairOnly ? [button(626, 241, 172, 50, game.journey.guide ? '关闭新手引导' : '开启新手引导', () => {
+        game.journey.guide = !game.journey.guide;
+        game.completedTask = null;
+        journey.updateGuide(game);
+      })] : []),
       button(341, 240, 278, 51, '继续游戏', () => { game.modal = null; }),
       button(341, 304, 278, 51, '保存进度', () => game.saveManually(), '', true),
       button(341, 368, 278, 51, '保存并返回主菜单', () => game.saveManually(true)),
@@ -253,6 +272,8 @@
       ...tiles(game, game.raidCandidates(), (p, x, y) => button(185 + x * 199, 253 + y * 58, 186, 46,
         residentIdentity(p), () => game.togglePerson(p.id), residentName(p) + (game.selected.has(p.id) ? ' · 已选派' : ' · 留守'), game.selected.has(p.id))),
       button(finalAvailable ? 273 : 365, 454, finalAvailable ? 180 : 230, 52, '普通远征', () => game.dispatchRaid(), '一名战士与一名弓箭手起', true),
+      ...(game.stage?.lairOnly ? [button(327, 386, 306, 52, '推荐编队 · 已选 ' + game.selected.size + ' 人',
+        () => game.assembleExpedition(), '建议 10–12 人 · 战士和弓箭手各半')] : []),
       ...(finalAvailable ? [button(494, 454, 193, 52, '主巢决战', () => game.dispatchRaid(true), '15–20 人 · 攻城车可选', true),
         button(540, 390, 228, 43, '推荐编队 · ' + game.selected.size + ' 人', () => game.assembleExpedition(), '自动挑选最多 18 人')] : [])];
     }
@@ -261,35 +282,90 @@
       return button(p.x - 10, p.y - 9, 20, 20, null, () => { game.tracked = site; game.modal = null; });
     })];
     const follower = ['promote', 'specialize'].includes(interaction?.kind) && game.canHireFollower(interaction.site) ? interaction.site : null;
+    if (game.canDragPlan(game.buildMode)) return [
+      button(126, 19, 46, 27, '暂停', () => game.openModal('pause')),
+      ...wallTools(game), ...sidebarButtons(game), ...training
+    ];
+    const guided = game.stage?.lairOnly && game.journey.guide;
+    const magicVisible = !guided || game.journey.milestones.crystals || game.staffAwake || game.tokens;
+    const troops = !guided || game.residents.some(p => p.arrived && ['archer','warrior','priest'].includes(p.role));
+    const event = game.journey.event;
     return [button(126, 19, 46, 27, '暂停', () => game.openModal('pause')),
-      button(499, 61, 110, 28, null, () => game.openModal('magic')),
+      ...(!game.tutorial ? [button(283, 20, 42, 27, '×' + game.speed, () => journey.speed(game), '', game.speed > 1)] : []),
+      ...(event && !game.sidePanel ? [button(14, 141, 158, 45, journey.encounters[event.kind][0], () => game.openModal('encounter'),
+        (event.accepted ? '进行中' : '查看机会') + ' · ' + Math.ceil(game.phaseLeft) + ' 秒', true)] : []),
+      ...(magicVisible ? [button(499, 61, 110, 28, null, () => game.openModal('magic'))] : []),
       button(783, 11, 162, 82, null, () => game.openModal('map')),
-      button(616, 11, 151, 82, null, () => game.openModal('parts')),
-      ...(game.canIssueOrders ? [
+      ...(!game.stage || game.materialCount && !game.stage.goalText ? [button(616, 11, 151, 82, null, () => game.openModal('parts'))] : []),
+      ...(game.canIssueOrders && troops ? [
         // V rallies the troops to the king; the small button aims a post elsewhere (touch has no right-click)
         { ...button(751, 103, 104, 28, game.nightPost ? '撤回' : '集合', () => game.toggleDefense(), '', !!game.nightPost), icon: 'shield', keycap: 'V' },
         { ...button(859, 103, 86, 28, game.nightPostAiming ? '取消' : '选位', () => game.aimNightPost(), '', game.nightPostAiming) }
       ] : game.raid?.final && !game.raid.returning ? [{ ...button(751, 103, 194, 28, '全队集结',
         () => game.toggleDefense()), icon: 'shield', keycap: 'V' }] : []),
-      action(14, 104, '营地', 'build', 'B', () => game.openConstruction(), !!game.sidePanel),
-      action(124, 123, '技能', 'staff', 'R', () => game.openSkills(), game.modal === 'magic'),
-      action(253, 111, !game.raid ? '远征' : game.raid.returning ? '返营中' : '取消远征', 'sword', 'T',
-        () => game.raid ? game.cancelRaid() : game.prepareRaid(), !!game.raid),
-      ...(game.map.altar && !game.dragon ? [action(370, 120, game.gathering ? '取消集结' : '集结', 'signal', 'X', () => game.toggleGather())] : []),
+      ...(!guided || game.residents.length || game.sidePanel ? [action(14, 104, '营地', 'build', 'B', () => game.openConstruction(), !!game.sidePanel)] : []),
+      ...(magicVisible ? [action(124, 123, '技能', 'staff', 'R', () => game.openSkills(), game.modal === 'magic')] : []),
+      ...(!guided || game.raid || game.discoveredNests().length ? [action(253, 111, !game.raid ? '远征' : game.raid.returning ? '返营中' : '取消远征', 'sword', 'T',
+        () => game.raid ? game.cancelRaid() : game.prepareRaid(), !!game.raid)] : []),
+      ...(game.map.altar && !game.dragon && !(game.journey.guardSeconds > 0) ? [action(370, 120, game.gathering ? '取消集结' : '集结', 'signal', 'X', () => game.toggleGather())] : []),
       ...(follower ? [{ ...action(573, 141, follower.follow ? '解除跟随' : '雇作随从 · 2 金', 'shield', '', () => game.toggleFollower(follower)), y: 507 }] : []),
-      ...(game.staffAwake
+      ...(!magicVisible ? [] : game.staffAwake
         ? SPELL_SLOTS.map((slot, i) => ({ ...button(500 + i * 108, 536, 103, 52, SPELLS[game.spellSlots[slot]].name,
           () => game.useSpell(slot, true)), style: 'skill', slot }))
-        : [action(500, 213, '法杖与法术', 'staff', '', () => game.openModal('magic'))]),
+        : guided ? [] : [action(500, 213, '法杖与法术', 'staff', '', () => game.openModal('magic'))]),
       ...(interaction ? [action(720, 226, interaction.label, 'hand', 'F', () => game.interact(), true)] : []),
       ...(game.buildMode === 'field' ? [button(583, 455, 126, 36, '取消选址', () => game.cancelBuildMode())] : []),
-      ...sidebarButtons(game), ...training];
+      ...wallUpgrades(game), ...sidebarButtons(game), ...training];
   }
 
   function orderName(mode) {
     if (mode === 'bank') return BANK_SITE.name;
     if (WORKSHOP_UPGRADES[mode]) return WORKSHOP_UPGRADES[mode].name;
     return (PLANS[mode] || WORKSHOPS[mode])?.name;
+  }
+
+  // wall tool: click the start, click the end; the bar only keeps snapping, undo, dropping the start and exit
+  function wallTools(game) {
+    return [
+      button(14, 550, 120, 38, game.wallSnap ? '吸附开' : '吸附关', () => { game.wallSnap = !game.wallSnap; },
+        game.touchMode ? '' : 'Shift 临时关闭', game.wallSnap && !game.shiftHeld),
+      button(139, 550, 120, 38, '撤销', () => game.undoWalls(), game.touchMode ? '仅未开工' : 'Ctrl + Z'),
+      ...(game.wallChain ? [button(264, 550, 120, 38, '取消起点', () => { game.wallChain = null; }, game.touchMode ? '' : '右键')] : []),
+      button(798, 550, 148, 38, '退出建墙', () => game.cancelBuildMode(), game.touchMode ? '' : 'Esc')
+    ];
+  }
+
+  function wallUpgrades(game) {
+    const i = game.inspectedWall, wall = game.walls.get(i);
+    if (!wall || game.inspectedResident || game.sidePanel || game.buildMode || game.tutorial) return [];
+    const actions = [];
+    for (const segment of [false, true]) {
+      if (segment && wall.gate) continue;
+      const quote = game.upgradeQuote(i, segment);
+      if (segment && quote.plans.length <= 1 && quote.plans[0]?.i === i) continue;
+      if (!quote.plans.length) {
+        // say why instead of showing nothing, e.g. no senior builder yet
+        if (!segment && quote.problem) actions.push(button(16, 311, 192, 38, wall.gate ? '升级营门' : '单格升级',
+          () => game.notice(quote.problem), quote.problem));
+        continue;
+      }
+      actions.push({ ...button(16, 311 + actions.length * 42, 192, 38,
+        segment ? '整段升级' : wall.gate ? '升级营门' : '单格升级',
+        () => game.commitWalls(game.upgradeQuote(i, segment)),
+        quote.plans.length + ' 处 · ' + quote.cost + ' 金' + (quote.problem ? ' · ' + quote.problem : '')),
+        wallQuote: quote });
+    }
+    return actions;
+  }
+
+  function wallHint(game, preview) {
+    const exit = game.touchMode ? '' : ' · Esc 退出';
+    if (!game.wallChain) return (game.buildMode === 'wall' ? '点起点，再点终点建墙' : '点起点墙体，再点终点整段升级') + exit;
+    const gates = preview.plans.filter(p => p.along).length;
+    const count = preview.plans.length - gates;
+    return '点终点' + (preview.snapped ? '（吸附）' : '') + ' · ' + count + ' 段' + (gates ? ' · ' + gates + ' 座门' : '') +
+      ' · ' + preview.cost + ' 金' + (preview.skipped.length ? ' · 跳过 ' + preview.skipped.length + ' 格' : '') +
+      (preview.problem ? ' · ' + preview.problem : '');
   }
 
   function sidebarBounds(game) {
@@ -301,6 +377,9 @@
     if (!game.sidePanel) return [];
     function choose(key, level) {
       if (game.camp.level < level) return game.notice(`${level} 级营地解锁`);
+      game.wallChain = null;
+      game.inspectedWall = null;
+      game.inspectedResident = null;
       game.buildMode = key;
       game.messageTimer = 0;
     }
@@ -681,15 +760,18 @@
 
   function guidance(game) {
     if (game.dragon) return game.dragon.arrival ? '飞龙将在 ' + Math.ceil(game.dragon.arrival) + ' 秒后抵达 · 居民集结 ' + game.boarded.length + '/' + game.residents.length : '飞龙已降落 · 居民集结 ' + game.boarded.length + '/' + game.residents.length;
+    if (game.stage?.rule === 'endless' && game.map.altar && game.journey.guardSeconds === null) return '整备防线 · 祭坛按 F 开启最后的长夜';
     if (game.map.altar) return '祭坛已就绪 · 回主营地按 F 召唤飞龙 · X 提前集结';
     if (game.bankPending) return '富商已回营 · 在篝火旁按 F 开设银行';
-    if (!game.workshops.has('archer')) return '在篝火旁按 F，选择猎弓工坊的地块';
+    if (!game.workshops.has('archer')) return '回到篝火旁按 F 建猎弓工坊 · 5 金';
     if (game.exploreCargo) return '把' + PARTS.explore + '带回营地，按 F 交付';
     if (!game.residents.some(p => p.role === 'archer') && !game.workshops.get('archer').tools) return '靠近猎弓工坊按 F 打开人员面板，购置猎弓';
     if (!game.residents.length) return '探索附近的难民营，花 3 金币招募并护送回营';
-    if (!game.hasMount && game.mountSite) return game.exploration.has(game.mountSite) ?
-      '地图已标出黑马 · 靠近后按 F 上马' : '沿难民营的方向探索，可在野外找到坐骑';
+    if (!game.hasMount && game.mountSite && distance(game.player, game.mountSite) < 110)
+      return '靠近黑马按 F 上马 · 5 金';
     if (!game.residents.some(p => p.role === 'builder')) return '在营地的工坊页修建木匠棚，让居民领取木槌';
+    if (game.stage?.goal === 'bloodMoon') return '守住第 5 夜的血月 · 提前布置弓塔和两道防线';
+    if (game.stage?.goal === 'relicCave') return !game.parts.explore ? '在荒野找到引龙古符，带回营地' : '白天组织远征 · 击败腐冠祭司后打破主巢核心';
     if (game.stage?.goalText) return game.camp.level < game.campCap ? '升级营地、扩充人手 · 本章营地最高 ' + game.campCap + ' 级' : '本章目标：' + game.stage.hint;
     return '升级营地、发展经济，集齐召唤祭坛的四个部件';
   }
@@ -738,7 +820,7 @@
     if (!bounds) return;
     const { x, y, w, h } = bounds;
     panel(game.ctx, x, y, w, h, '#1a281ff4');
-    const hint = game.buildMode ? (game.touchMode ? '轻触' : '左键确认') + '地块' : game.touchMode ? '点选项目' : '点击项目或按数字键 · Tab 翻页';
+    const hint = game.canDragPlan(game.buildMode) ? '绿格新墙 · 金格营门 · 红格跳过' : game.buildMode ? (game.touchMode ? '轻触' : '左键确认') + '地块' : game.touchMode ? '点选项目' : '点击项目或按数字键 · Tab 翻页';
     game.text(hint, x + w / 2, y + h - 15, 12, TEXT, 'center');
   }
 
@@ -752,8 +834,8 @@
     const cards = {
       craft: ['建筑', '三级营地，安排两名建筑师打造。', game.foundation
         ? '打造进度 ' + Math.floor(100 * game.foundation.work / FOUNDATION_WORK) + '%' : '在升阶侧栏安排打造'],
-      battle: ['战斗', '击败魔窟首领后拾取掉落。', game.loot.some(item => item.kind === 'battle')
-        ? '已掉落，前往拾取' : '掉落保底 ' + game.bossWins + ' / ' + BOSS_DROP_LIMIT + ' 场'],
+      battle: ['战斗', game.stage?.goal === 'battle' ? '赢下主巢决战并破坏核心后拾取。' : '击败魔窟首领后拾取掉落。', game.loot.some(item => item.kind === 'battle')
+        ? '已掉落，前往拾取' : game.stage?.goal === 'battle' ? '首胜必掉' : '掉落保底 ' + game.bossWins + ' / ' + BOSS_DROP_LIMIT + ' 场'],
       patron: ['营救', '护送富商回营，给银行选址后存款。', game.bank
         ? '累计利息 ' + Math.min(BANK_GOAL, game.bank.interest) + ' / ' + BANK_GOAL + ' 金'
         : game.bankPending ? '富商已回营 · 在篝火旁按 F 开设银行'
@@ -782,8 +864,11 @@
     game.text('第 ' + game.chapter + ' / ' + (game.maxChapter || MAX_CHAPTER) + ' 章 · 第 ' + game.day + ' 日', 26, 69, 12, MUTE);
     art.rect(c, 176, 18, 1, 66, '#5d4d37');
     phaseGlyph(c, game, 186, 25);
-    game.text(PHASES[game.phase] + '  ' + clockText(game.phaseLeft), 206, 33, 17, PERIOD[game.phase], 'left', '800');
-    game.text('居民 ' + game.residents.length + ' · ' + (threats.tier(game.day) ? '怪物强化 ' + threats.tier(game.day) : '城墙 ' + game.walls.size), 182, 68, 12, MUTE);
+    game.text(doom.active(game) ? '终局之夜' : game.journey.guardSeconds !== null ? '长夜 ' + (game.journey.guardSeconds > 0 ? Math.ceil(game.journey.guardSeconds) : '∞') :
+      PHASES[game.phase] + ' ' + clockText(game.phaseLeft), 203, 33, 14, doom.active(game) ? PERIOD.blood : PERIOD[game.phase], 'left', '800');
+    const reckoning = doom.status(game);
+    if (reckoning) game.text(reckoning, 182, 68, 12, doom.active(game) || /今夜/.test(reckoning) ? '#ff9a7e' : '#f0c08a', 'left', '700');
+    else game.text('居民 ' + game.residents.length + ' · ' + (threats.tier(game.day) ? '怪物强化 ' + threats.tier(game.day) : '城墙 ' + game.walls.size), 182, 68, 12, MUTE);
     const healing = game.nearCamp && game.player.hp < game.player.maxHp;
     game.text(healing ? '国王 · 营地回血中' : '国王 · 复活 ' + game.reviveCost + ' 金', 334, 28, 11, healing ? '#afd398' : TEXT);
     meter(c, 334, 40, 122, game.player.hp, game.player.maxHp, healing ? '#afd398' : '#dfa289');
@@ -794,10 +879,14 @@
     game.text('魔晶 ' + game.tokens, 542, 73, 11, '#d6baf6');
     if (game.stage?.goalText) {
       // an early story chapter shows its goal and progress where the altar parts would be
-      game.text('本章目标', 628, 32, 14, TEXT);
+      game.text(game.guideTask ? '当前任务' : '本章目标', 628, 32, 14, TEXT);
       art.icon(c, 'sword', 628, 48, 1.4);
-      game.text(game.stage.goalText, 648, 56, 12, game.stageClear ? '#b2e2a1' : GOLD);
-      game.text(game.stageProgress(), 648, 76, 11, game.stageClear ? '#b2e2a1' : MUTE);
+      game.text(game.guideTask?.title || game.stage.goalText, 648, 56, 12, game.stageClear ? '#b2e2a1' : GOLD);
+      game.text(game.guideTask ? '本章 · 击败巨人' : game.stageProgress(), 648, 76, 11, game.stageClear ? '#b2e2a1' : MUTE);
+    } else if (game.stage && !game.materialCount) {
+      game.text('本章目标', 628, 32, 14, TEXT);
+      game.text('集齐信物 · 召龙撤离', 628, 58, 12, GOLD);
+      game.text('先寻找引龙古符', 628, 76, 11, MUTE);
     } else {
       game.text('祭坛部件 ' + game.materialCount + '/4  ›', 628, 32, 14, TEXT);
       Object.keys(PARTS).forEach((key, i) => {
@@ -816,40 +905,115 @@
       message = (game.raid.waveIndex + 1 < expedition.WAVE_COUNT ? '下一波守军' : '主巢首领') + ' · ' + Math.ceil(game.raid.waveWait) + ' 秒';
       color = '#f0a989';
     } else if (game.messageTimer > 0) { message = game.message; color = GOLD; }
-    else if (preview?.problem) { message = preview.problem; color = '#f0a989'; }
-    else if (preview?.line) {
-      const gates = preview.plans.filter(p => p.along).length;
-      message = '点击连到这里 · ' + (preview.plans.length - gates) + ' 段' + orderName(preview.kind) + (gates ? ' · ' + gates + ' 座营门' : '') + ' · ' + preview.cost + ' 金' +
-        (preview.skipped.length ? ' · 跳过 ' + preview.skipped.length + ' 格' : '') + ' · 松开 Shift 结束';
-      color = '#b2e2a1';
-    }
-    else if (preview) {
+    else if (preview?.defense) {
+      message = wallHint(game, preview);
+      color = preview.problem ? '#f0a989' : '#b2e2a1';
+    } else if (preview?.problem) { message = preview.problem; color = '#f0a989'; }
+    else if (preview && !preview.line) {
       message = game.nightPostAiming ? '点击地面，指定部队守位 · Esc 取消' :
-        (game.canDragPlan(game.buildMode) ? (game.shiftHeld ? 'Shift+点击定起点 · ' : '点击单建 · 按住 Shift 依次点拐点连墙 · ') : '左键确认 · ') + orderName(game.buildMode) + (preview.cost ? ' · ' + preview.cost + ' 金' : '') +
-          (preview.crystalCost ? ' + ' + preview.crystalCost + ' 魔晶' : '');
+        '左键确认 · ' + orderName(game.buildMode) + (preview.cost ? ' · ' + preview.cost + ' 金' : '') +
+        (preview.crystalCost ? ' + ' + preview.crystalCost + ' 魔晶' : '');
       color = '#b2e2a1';
-    } else if (game.buildMode) message = orderName(game.buildMode) + (game.touchMode ? ' · 轻触目标确认' :
-      game.canDragPlan(game.buildMode) ? ' · 点击单建 · 按住 Shift 依次点拐点连墙 · 右键退出' : ' · 左键确认 · 右键退出');
+    } else if (game.buildMode) message = orderName(game.buildMode) + (game.touchMode ? ' · 轻触目标确认' : ' · 左键确认 · 右键退出');
     else if (game.nightPostAiming) message = game.touchMode ? '轻触地面，指定部队守位' : '点击地面，指定部队守位 · Esc 取消';
     else if (game.raid?.final) message = (game.raid.returning ? '远征队撤回营地' : game.raid.stage === 'guards' ?
       '守军第 ' + (game.raid.waveIndex + 1) + ' / ' + expedition.WAVE_COUNT + ' 波' : expedition.STAGES[game.raid.stage]) +
       ' · ' + game.raid.team.filter(p => p.hp > 0).length + ' 人' + (game.raid.elapsed ? ' · ' + clockText(game.raid.elapsed) : '');
+    else if (game.journey.guardSeconds !== null && !game.dragon) message = game.journey.guardSeconds > 0 ?
+      '守住祭坛 · 距可召龙还有 ' + Math.ceil(game.journey.guardSeconds) + ' 秒' : '长夜将持续至撤离 · 回祭坛按 F 召龙';
+    else if (game.journey.event?.accepted) message = journey.encounters[game.journey.event.kind][1];
+    else if (game.guideTask) message = game.guideTask.hint;
     else if (game.canIssueOrders && (game.night || game.nightPost)) message = game.nightPost ? (game.touchMode ? '部队将守住标记位置' :
       '右键换个位置 · V 撤回指令') : (game.touchMode ? '按「集合」让部队到国王身边' : 'V 让部队到国王身边集合 · 右键地面指定守位');
-    else if (interaction?.kind !== 'promote' && !game.tutorial) message = guidance(game);
+    else if (interaction?.kind !== 'promote' && !game.tutorial && !game.stage?.lairOnly) message = guidance(game);
     if (message) {
       panel(c, 222, 103, 516, 28, '#1c271edb', '#665d44');
       game.text(message, 480, 117, 13, color, 'center');
+    }
+    const lord = doom.bar(game);
+    if (lord) {
+      // the reckoning's foe gets a long bar of its own under the messages
+      panel(c, 250, 137, 460, 34, '#24161ef2', '#b4677a');
+      game.text(lord.name + (lord.cast ? ' · ' + lord.cast : ''), 264, 153, 13, lord.cast ? '#ffb08f' : '#f3c6d8', 'left', '800');
+      meter(c, 424, 150, 230, lord.hp, lord.maxHp, game.doom.stage === 'core' ? '#d98cff' : '#e0675b');
+      game.text(Math.ceil(lord.hp) + '', 700, 153, 11, MUTE, 'right');
     }
     if (warning) {
       panel(c, 12, 103, 200, 28, '#392b23', '#af7957');
       game.text(raidCaption(game, warning, raidBearings(game, warning)), 112, 117, 12, warning.phase === 'blood' ? PERIOD.blood : GOLD, 'center');
     }
-    if (game.tracked && game.exploration.has(game.tracked) && distance(game.tracked, game.player) > 75) {
+    if (preview?.defense) {
+      const { area, gaps, nest } = preview.defense;
+      const text = area ? '预计夜间防区 · ' + area.size + ' 格' : nest ? '圈内有巢穴 · 无法设防' :
+        gaps?.length ? '防线缺口 · ' + gaps.length + ' 格' : '防线尚未闭合';
+      const tint = area ? '#adebb5' : nest || gaps?.length ? '#ff9884' : GOLD;
+      panel(c, 14, 142, 194, 32, '#17251ff2', tint);
+      art.icon(c, 'shield', 24, 149, 1.7);
+      game.text(text, 50, 158, 13, tint);
+    } else journeyHud(game);
+    if (!game.guideTask?.target && !game.journey.event?.accepted && game.tracked && game.exploration.has(game.tracked) && distance(game.tracked, game.player) > 75) {
       const at = game.screen(game.tracked);
       const x = clamp(at.x, 25, 935), y = clamp(at.y, 156, 515);
       art.ellipse(c, x, y, 6, 6, '#2b392e', GOLD);
       game.text(Math.ceil(distance(game.tracked, game.player) / SIZE) + ' 格', x, y + 12, 10, GOLD, 'center');
+    }
+  }
+
+  function journeyHud(game) {
+    const c = game.ctx;
+    const event = game.journey.event;
+    const target = event?.accepted ? journey.target(game) : game.guideTask?.target;
+    if (target && !game.sidePanel && !game.modal && !game.buildMode) {
+      const at = game.screen(target);
+      const x = clamp(at.x, 35, 925), y = clamp(at.y - 54, 158, 495) + Math.round(Math.sin(game.clock * 4) * 3);
+      art.rect(c, x - 8, y, 16, 3, GOLD);
+      art.rect(c, x - 5, y + 3, 10, 3, GOLD);
+      art.rect(c, x - 2, y + 6, 4, 3, GOLD);
+      if (distance(target, game.player) > 90) {
+        panel(c, x - 26, y - 22, 52, 20, '#19231ff0');
+        game.text(Math.ceil(distance(target, game.player) / SIZE) + ' 格', x, y - 12, 11, GOLD, 'center');
+      }
+    }
+    if (game.goldFlight) {
+      const { x, y, left } = game.goldFlight;
+      for (let i = 0; i < 3; i++) {
+        const t = clamp((.95 - left - i * .08) / .78, 0, 1);
+        const px = x + (494 - x) * t, py = y + (42 - y) * t - 70 * Math.sin(t * Math.PI);
+        art.ellipse(c, px, py, 6, 6, '#d88a38', GOLD);
+        art.rect(c, px - 1, py - 3, 2, 6, '#ffeaa4');
+      }
+    }
+    if (game.sidePanel || game.modal || game.tutorial) return;
+    const report = game.dawnReport;
+    if (report) {
+      panel(c, 291, 145, 378, 74, '#172721f2', '#ab8759');
+      game.text('第 ' + game.day + ' 日 · 黎明', 480, 162, 15, GOLD, 'center');
+      game.text('击退 ' + report.kills + ' · 破墙 ' + report.walls + ' · 阵亡 ' + report.losses + ' · 拾取魔晶 ' + report.crystals, 480, 183, 13, TEXT, 'center');
+      game.text(report.gift ? '守夜奖励 +' + report.gift + ' 魔晶 · 可在篝火唤醒法杖' :
+        report.campDamage ? '营地损失 ' + Math.ceil(report.campDamage) + ' 耐久' : '篝火安然无恙', 480, 203, 12, MUTE, 'center');
+    } else if (game.completedTask) {
+      c.save();
+      c.globalAlpha = Math.min(1, game.completedTask.left * 2.5);
+      panel(c, 380, 142, 200, 29, '#2e3421ee', '#af8a50');
+      game.text('✓ ' + game.completedTask.title, 480, 157, 13, GOLD, 'center');
+      c.restore();
+    }
+    const person = game.inspectedResident;
+    const wall = game.walls.get(game.inspectedWall);
+    if (person?.hp > 0 || wall) {
+      panel(c, 16, 202, 192, 105, '#18251ef2');
+      if (person) {
+        const s = person.stats || {};
+        game.text(residentIdentity(person) + (person.corrupted ? ' · 腐化' : ''), 28, 222, 14, GOLD);
+        game.text('存活 ' + (s.days || 1) + ' 天 · 远征 ' + (s.raids || 0) + ' 次', 28, 245, 12, TEXT);
+        game.text('击杀 ' + (s.kills || 0) + ' · 伤害 ' + Math.round(s.damage || 0), 28, 266, 12, TEXT);
+        game.text('猎获 ' + (s.hunts || 0) + ' 金 · 携带 ' + (person.carrying || 0) + ' 金', 28, 287, 12, MUTE);
+      } else {
+        game.text((wall.gate ? '营门' : '城墙') + ' · ' + wall.rank + ' 级', 28, 222, 14, GOLD);
+        game.text('耐久 ' + Math.ceil(wall.hp) + ' / ' + root.LongNightRules.wallMaxHp(wall), 28, 245, 12, TEXT);
+        game.text('承伤 ' + Math.round(wall.absorbed || 0) + ' · 阻挡 ' + (wall.blocked || 0) + ' 只', 28, 266, 12, TEXT);
+        game.text('累计维修 ' + (wall.repairGold || 0) + ' 金', 28, 287, 12, MUTE);
+      }
     }
   }
 
@@ -893,6 +1057,7 @@
       panel(c, 237, 166, 486, 317);
       heading(game, game.state === 'won' ? '最后一班飞龙已启程' : '出征失败', 480, 249, 'center');
       game.text(game.state === 'won' ? '战役结束 · 安全营地已接纳 ' + game.safe.length + ' 人' : game.lostReason, 480, 313, 16, TEXT, 'center');
+      if (game.state === 'lost') game.text(journey.failure(game), 480, 353, 14, GOLD, 'center');
       return;
     }
     panel(c, 151, 99, 672, 429);
@@ -906,6 +1071,12 @@
       if (warning) game.text(raidCaption(game, warning, raidBearings(game, warning)), 489, 133, 15, warning.phase === 'blood' ? PERIOD.blood : GOLD, 'center');
       drawMap(game, MAP_FRAME, true, warning);
       game.text('已探索 ' + Math.floor(100 * game.exploration.count / game.exploration.land) + '% · 点击已发现的地点追踪', 480, 506, 13, MUTE, 'center');
+    } else if (game.modal === 'encounter' && game.journey.event) {
+      const event = game.journey.event;
+      const [name, detail] = journey.encounters[event.kind];
+      heading(game, name, 480, 164, 'center');
+      game.text(detail, 480, 216, 16, TEXT, 'center');
+      game.text('黄昏前 · 剩余 ' + Math.ceil(game.phaseLeft) + ' 秒', 480, 253, 14, GOLD, 'center');
     } else if (game.modal === 'personnel') {
       drawPersonnel(game);
     } else if (game.modal === 'bank') {
@@ -925,9 +1096,11 @@
       game.text(`每人 ${REFUGEE_COST} 金，直接从钱袋支付；白昼只前往已发现且有安全路线的难民营。`, 480, 277, 13, MUTE, 'center');
       game.text('有护卫随行时每趟可接两人、每日最多 4 人；护卫阵亡全队返营。', 480, 477, 13, MUTE, 'center');
     } else if (game.modal === 'maintenance') {
-      heading(game, '木匠棚 · 自动维修', 181, 137);
-      game.text((game.autoRepair ? '自动维修开启' : '自动维修关闭') + ' · 钱袋 ' + game.coins, 480, 222, 22, TEXT, 'center');
-      game.text('建筑师白昼空闲时直接用钱袋修墙和营门，钱袋至少保留 ' + game.maintenanceReserve + ' 金', 480, 272, 14, MUTE, 'center');
+      heading(game, '木匠棚 · 城防维护', 181, 137);
+      game.text('白昼优先用工程金维修。开启自动维修后可动用钱袋，保留 ' + game.maintenanceReserve + ' 金。', 480, 191, 14, TEXT, 'center');
+      game.text('工程金 ' + (game.workshops.get('builder').fund || 0) + ' 金   ·   钱袋 ' + game.coins + ' 金', 480, 287, 17, GOLD, 'center');
+      game.text('自动升级目标 · 城墙与营门', 480, 375, 15, TEXT, 'center');
+      game.text('需要高级建筑师 · 每升一级只用 2 金工程金 · 已开工任务继续', 480, 471, 13, MUTE, 'center');
     } else if (game.modal === 'parts') {
       partList(game);
     } else if (game.modal === 'magic') {
@@ -984,15 +1157,25 @@
     const interaction = game.state === 'playing' && !game.modal ? game.interaction() : null;
     const aiming = game.state === 'playing' && !game.modal && !game.touchMode && game.pointer.hover && game.worldInputAt(game.pointer.x, game.pointer.y);
     let preview = null;
-    const chain = game.shiftHeld && game.wallChain?.kind === game.buildMode ? game.wallChain : null;
-    if (aiming && chain) preview = game.inspectLine(chain.kind, chain.last, game.worldPoint(game.pointer.x, game.pointer.y));
+    if (!game.modal && game.state === 'playing' && game.canDragPlan(game.buildMode))
+      preview = game.wallPreview(aiming ? game.worldPoint(game.pointer.x, game.pointer.y) : null);
+    else if (aiming && game.inspectedWall != null && !game.nightPostAiming && !game.buildMode)
+      preview = wallUpgrades(game).find(b => hovered(game, b))?.wallQuote;
     else if (aiming && game.buildMode) {
       preview = game.inspectPlacement(game.buildMode, game.worldPoint(game.pointer.x, game.pointer.y));
     } else if (aiming && game.nightPostAiming) preview = game.inspectNightPost(game.worldPoint(game.pointer.x, game.pointer.y));
     if (game.state === 'campaign' || game.modal === 'atlas') root.LongNightAtlas.draw(game);
     else {
       if (game.state === 'menu') titleScene(game);
-      else world(game, aiming, preview, interaction);
+      else {
+        // screen shake moves only the world, never the HUD
+        const quake = game.state === 'playing' && !game.modal ? (game.shake || 0) ** 2 * 10 : 0;
+        const dx = quake ? Math.round(quake * Math.sin((game.feelClock || 0) * 71)) : 0;
+        const dy = quake ? Math.round(quake * 0.8 * Math.cos((game.feelClock || 0) * 53)) : 0;
+        game.camera.x += dx; game.camera.y += dy;
+        world(game, aiming, preview, interaction);
+        game.camera.x -= dx; game.camera.y -= dy;
+      }
       if (game.state === 'playing') { hud(game, preview, interaction); if (!game.modal) sidebar(game); }
       if (game.touchMode && game.state === 'playing' && !game.modal) game.drawTouch(!game.sidePanel && !game.nightPostAiming && !game.spellAiming);
       if (game.tutorial && game.state === 'playing' && !game.modal && !game.sidePanel) tutorialGuide(game);

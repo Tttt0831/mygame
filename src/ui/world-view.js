@@ -10,6 +10,7 @@
   const art = root.LastStandRealmArt;
   const groundStyles = new WeakMap();
   const wetFootsteps = new WeakMap();
+  const CORRUPTED = { biome: 4, fill: '#53546c' };
   const reducedMotion = root.matchMedia?.('(prefers-reduced-motion: reduce)');
 
   function pathAt(game, point) {
@@ -237,7 +238,58 @@
     arrowSprite(c, tail, head, shot.color);
   }
 
+  // a struck monster flashes bright and jolts back along the blow for a moment (2026-12-14 hit feel)
+  function struck(game, actor, p, draw) {
+    const left = (actor.hurtUntil || 0) - game.clock;
+    if (!(left > 0)) return draw(p);
+    const k = Math.min(1, left / 0.22), a = actor.hitFrom;
+    const at = Number.isFinite(a) ? { ...p, x: p.x + Math.round(Math.cos(a) * 3 * k), y: p.y + Math.round(Math.sin(a) * 2 * k) } : p;
+    draw(at);
+    const c = game.ctx;
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    c.globalAlpha *= 0.8 * k;
+    draw(at);
+    c.restore();
+  }
+
+  // the lair's core, dropped by the marching lord: a dark heart in a violet shell, beating faster as it weakens
+  function drawCore(game, p, heart) {
+    const c = game.ctx, hurt = 1 - heart.hp / heart.maxHp, beat = Math.sin(game.clock * (4 + hurt * 6));
+    const s = 2, swell = beat > 0.6 ? 1 : 0, x = Math.round(p.x), y = Math.round(p.y);
+    art.ellipse(c, x, y + 2, 22, 8, '#1c0f2466');
+    const rows = [
+      '....AAAA....', '..AABBBBAA..', '.ABBCCCCBBA.', 'ABBCCDDCCBBA', 'ABCCDEEDCCBA', 'ABCDEEEEDCBA',
+      'ABCCDEEDCCBA', 'ABBCCDDCCBBA', '.ABBCCCCBBA.', '..AABBBBAA..', '....AAAA....'];
+    const colors = { A: '#2a1638', B: '#5b2f7f', C: '#9a4fc4', D: hurt > 0.6 ? '#ff8fd2' : '#d98cff', E: beat > 0.3 ? '#fff0ff' : '#f3c6ff' };
+    const w = rows[0].length * s, h = rows.length * s, left = x - w / 2 - swell, top = y - 30 - h / 2 - swell;
+    for (let r = 0; r < rows.length; r++) for (let k = 0; k < rows[r].length; k++) {
+      const key = rows[r][k];
+      if (key !== '.') art.rect(c, left + k * (s + swell * 0.17), top + r * (s + swell * 0.17), s, s, colors[key]);
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = game.clock * 1.7 + i * Math.PI / 3, r = 17 + Math.sin(game.clock * 3 + i) * 3;
+      art.rect(c, Math.round(x + Math.cos(a) * r) - 1, Math.round(y - 30 + Math.sin(a) * r * 0.6) - 1, 2, 2, i % 2 ? '#e3a3ff' : '#8c55c9');
+    }
+    art.rect(c, x - 20, y - 58, 40, 4, '#2c2230');
+    art.rect(c, x - 20, y - 58, 40 * clamp(heart.hp / heart.maxHp, 0, 1), 4, '#e58cff');
+    caption(game, p, '巢心 · ' + Math.ceil(heart.hp), '#f0c4ff', 70);
+  }
+
   const STRIKES = {
+    // a monster falls: a flash, a ring of dust and chips thrown away from the killing blow
+    burst(game, e, t) {
+      const c = game.ctx, at = game.screen(e.to, 10), big = e.big ? 1.7 : 1;
+      c.save(); c.globalAlpha *= 1 - t;
+      if (t < 0.16) px(c, at.x, at.y - 4, Math.round(10 * big), '#fff6e0');
+      const r = (4 + t * 16) * big;
+      art.ellipse(c, at.x, at.y + 4, r, r * 0.45, null, e.color);
+      for (let i = 0; i < 8; i++) {
+        const a = e.angle + (i - 3.5) * 0.7, d = (3 + t * 20) * big;
+        px(c, at.x + Math.cos(a) * d, at.y + Math.sin(a) * d * 0.6 - t * 12 + t * t * 20, i % 3 ? 3 : 2, i % 2 ? e.color : '#2b2430');
+      }
+      c.restore();
+    },
     // a sword sweep: a bright crescent swung across the target
     slash(game, e, t) {
       const c = game.ctx, at = game.screen(e.to, 16), sweep = Math.min(1, t * 1.8);
@@ -630,7 +682,7 @@
     }
   }
 
-  function terrain(game, queue) {
+  function terrain(game, queue, projectedArea) {
     const c = game.ctx, from = game.worldPoint(-90, 55), to = game.worldPoint(1040, 650);
     const lastRow = game.map.rows - 1, outer = game.nav.cliffs.size > 0;
     // corner maps draw past the grid edge (the range and the sea carry on); others stop at it
@@ -699,7 +751,9 @@
         const at = game.screen(pos);
         const path = pathAt(game, pos);
         styles[i] ??= art.groundStyle(col, row, seed);
+        if (game.stage?.rule === 'marsh' && root.LongNightJourney.marsh(game, i)) styles[i] = CORRUPTED;
         art.groundTile(c, p, at, seed, path, game.defenseArea.has(i), styles[i], game.clock);
+        if (projectedArea?.has(i)) plane(c, p.x - SIZE / 2, p.y - SIZE / 2, SIZE, SIZE, 0, '#69ea823b');
         const shore = depths?.shore ? depths.shore[i] : 0;
         if (shore > 0 && shore <= 3 && !path && styles[i].biome !== 4) {
           const nearer = [[0, -1], [0, 1], [-1, 0], [1, 0]].find(([dc, dr]) => {
@@ -738,6 +792,12 @@
           const appearance = gate ? { rank: gate.rank, gatePost: true } : wall.gate ? { ...wall, closed: game.nav.gatesClosed } : wall;
           queue(pos, drawAt => {
             art.wall(c, drawAt, appearance);
+            if (wall.gate && (game.night || game.phaseLeft < 30)) {
+              for (const offset of [-15, 15]) {
+                art.rect(c, drawAt.x + offset, drawAt.y - 31, 5, 8, '#eb7635');
+                art.rect(c, drawAt.x + offset + 1, drawAt.y - 29, 3, 5, '#ffe496');
+              }
+            }
             if (!wall.temporary) return;
             const { x, y } = drawAt;
             art.rect(c, x - 3, y - 33, 5, 15, '#c5cffa');
@@ -792,6 +852,9 @@
     if (game.map.altar) add(game.camp, 30, 96, 0.8, '190,140,255');
     for (const ws of game.workshops.values()) add(ws, 18, 58, 0.8, '255,160,80');
     if (game.bank) add(game.bankLocation, 18, 52, 0.75, '255,170,90');
+    for (const wall of game.walls.values()) {
+      if (wall.gate) add(wall, 26, 72 + flicker, .98, '255,153,60');
+    }
     for (const tower of game.towers.values()) add(tower, 40, 74, 0.85, '255,170,90');
     for (const farm of game.farms.values()) add(game.farmCenter(farm.cell), 12, 44, 0.6);
     for (const site of game.map.refugees) add(site, 8, 50, 0.7, '255,150,70');
@@ -817,6 +880,13 @@
     if (dark < 0.02) return;
     const blood = game.phase === 'blood';
     const dusk = !game.night;
+    if (dusk && game.phaseLeft < 30 && !game.tutorial) {
+      c.save();
+      c.globalCompositeOperation = 'screen';
+      c.fillStyle = 'rgba(255,104,32,' + (.19 * (1 - game.phaseLeft / 30)) + ')';
+      c.fillRect(0, 0, 960, 600);
+      c.restore();
+    }
     if (!lightBuffer) lightBuffer = art.surface(960 / LIGHT_SCALE, 600 / LIGHT_SCALE);
     const l = lightBuffer.getContext('2d');
     l.globalCompositeOperation = 'source-over';
@@ -963,7 +1033,7 @@
       if (shade) art.shadow(c, p, shade, 9);
       entries.push({ y: point.y, render: () => draw(p) });
     }
-    terrain(game, add);
+    terrain(game, add, preview?.defense?.area);
     const visibleSpells = [];
     for (const zone of game.spells) {
       if (!game.exploration.has(zone)) continue;
@@ -1116,6 +1186,10 @@
       if (person.grace) art.ellipse(c, p.x, p.y + 3, 15, 4, '#f4eaa130', '#f4eaa1');
     }, 21);
     for (const enemy of game.enemies) {
+      if (enemy.doomCore) {
+        add(enemy, p => struck(game, enemy, p, at => drawCore(game, at, enemy)), 30);
+        continue;
+      }
       const elite = enemy.kind === 'cyclops';
       const profile = enemy.boss || elite ? art.bossProfile(enemy) : null;
       if (enemy.pounce && game.exploration.has(enemy.pounce)) {
@@ -1150,7 +1224,7 @@
       const before = entries.length;
       add(enemy, p => {
         if (enemy.rooting > 0) art.sporeRoots(c, p, enemy.rooting / 7);
-        art.actor(c, p, enemy, profile ? 'boss' : 'enemy', game.clock);
+        struck(game, enemy, p, at => art.actor(c, at, enemy, profile ? 'boss' : 'enemy', game.clock));
         if (enemy.starSeal) {
           const y = p.y + (profile ? 15 : 5), color = enemy.starSeal.silence > 0 ? '#eed0ff' : '#b2a0eb';
           art.rect(c, p.x - 6, y - 1, 13, 3, color);
@@ -1172,6 +1246,7 @@
           else if (enemy.retreatTime > 0) state = ' · 撤退';
           else if (elite && enemy.eyeOpen > 0) state = ' · 破绽';
           else if (enemy.finalBoss && game.raid?.hazard) state = ' · ' + game.raid.hazard.name;
+          else if (enemy.doomBoss && game.doom?.hazard) state = ' · ' + game.doom.hazard.name;
           caption(game, p, threats.monsterName(enemy) + state, '#ffc5ae', profile.label);
         }
       }, profile?.floorShadow || (enemy.flying ? 13 : enemy.kind === 'breaker' ? 42 : enemy.kind === 'scout' ? 33 : 23));
@@ -1211,6 +1286,8 @@
     drawCrystalPickups(game);
     for (const zone of game.raid?.hazard?.zones || []) raidZone(game, zone, false);
     for (const zone of game.raid?.impact?.zones || []) raidZone(game, zone, true);
+    for (const zone of game.doom?.hazard?.zones || []) raidZone(game, zone, false);
+    for (const zone of game.doom?.impact?.zones || []) raidZone(game, zone, true);
     const barrage = game.raid?.barrage;
     if (barrage && game.exploration.has(barrage)) circle(game, barrage, barrage.size, '#efae69', '#efae6936');
     for (const cart of game.raid ? [] : game.siegeCarts) {
@@ -1270,8 +1347,8 @@
       art.rect(c, p.x - 15, p.y + 11, stamina, 2, game.player.mountResting ? '#d89675' : '#ebcb87');
     }
     if (preview?.line) {
-      // a wall segment from the last corner: tiles to be planned in green, tiles that cannot be in red,
-      // and the corner it starts from outlined in gold
+      // the wall from the chosen start: tiles to be planned in green, tiles that cannot be in red,
+      // and the start point outlined in gold
       // gates the line will lay where it crosses a road are shown in gold
       for (const [list, fill, edge] of [[preview.plans, '#83c87155', '#b8e7a0'], [preview.skipped, '#b94f4d55', '#ef9f87']]) {
         for (const { i, tiles, along } of list) {
@@ -1281,7 +1358,21 @@
           }
         }
       }
-      if (preview.from >= 0) {
+      if (preview.defense?.gaps?.length) {
+        const pulse = Math.sin(game.clock * 5) > 0;
+        for (const i of preview.defense.gaps) {
+          const at = game.local(center(i));
+          plane(c, at.x - SIZE / 2, at.y - SIZE / 2, SIZE, SIZE, 0, pulse ? '#ff5243a1' : '#a32f2966', '#ff9384');
+          const p = game.screen(center(i));
+          game.text('!', p.x, p.y, 19, '#ffede0', 'center', '900');
+        }
+      }
+      if (preview.to >= 0 && preview.to < game.nav.length) {
+        const cursor = game.local(center(preview.to));
+        plane(c, cursor.x - SIZE / 2, cursor.y - SIZE / 2, SIZE, SIZE, 0, null, preview.snapped ? '#fff2a1' : '#fff4d9');
+        if (preview.snapped) plane(c, cursor.x - 5, cursor.y - 5, 10, 10, 0, '#ffdb80');
+      }
+      if (preview.from >= 0 && preview.from < game.nav.length) {
         const corner = game.local(center(preview.from));
         plane(c, corner.x - SIZE / 2 + 3, corner.y - SIZE / 2 + 3, SIZE - 6, SIZE - 6, 0, null, '#f3d27a');
       }

@@ -110,9 +110,41 @@
   function satelliteRadius(nest) { return SATELLITE_STAGES[(nest.stage || 1) - 1].radius; }
 
   function monsterName(enemy) {
-    if (enemy.boss) return enemy.title || '巢穴首领';
+    if (enemy.boss || enemy.doomCore) return enemy.title || '巢穴首领';
     const names = MONSTERS[enemy.kind]?.names;
     return names ? names[Math.min(enemy.threatTier || 0, names.length - 1)] : '守卫';
+  }
+
+  // A night wave fans out before it strikes (2026-12-14): every raider first heads for its own point on
+  // an arc beyond the walls on the side it came from, waits there for the pack, then pushes straight in.
+  // The wave reaches the defences as a broad front instead of filing down the one shortest road to the gate.
+  function fanWave(game, list, origin) {
+    // bats fly over and scouts keep to their flanking runs
+    list = list.filter(enemy => enemy && !enemy.flying && enemy.kind !== 'scout');
+    if (!list.length || !origin) return;
+    const camp = game.camp, far = distance(origin, camp);
+    let reach = 150;
+    for (const wall of game.walls.values()) if (!wall.temporary) reach = Math.max(reach, distance(wall, camp));
+    const radius = Math.min(reach + 125, far - 45);
+    if (radius < reach + 45) return;  // spawned too close to the walls to spread out first
+    const start = cell(origin.x, origin.y), route = game.nav.field(start, false);
+    const base = angleTo(camp, origin), spread = Math.min(1, 0.3 + list.length * 0.1);
+    const pack = game.packSerial = (game.packSerial || 0) + 1;
+    list.forEach((enemy, k) => {
+      enemy.packId = pack;
+      const lane = list.length === 1 ? 0 : k / (list.length - 1) * 2 - 1;
+      const jitter = (Math.random() - 0.5) * 0.22, depth = radius + (Math.random() - 0.5) * 50;
+      for (const shrink of [1, 0.7, 0.45, 0.2]) {
+        const angle = base + (lane * spread + jitter) * shrink;
+        const p = { x: camp.x + Math.cos(angle) * depth, y: camp.y + Math.sin(angle) * depth };
+        const tile = cell(p.x, p.y);
+        if (tile < 0 || tile >= game.nav.length || game.nav.blocked(tile) || !(route[tile] >= 0)) continue;
+        // skip points that would need a long detour round cliffs or water
+        if (route[tile] > distance(origin, p) / 40 * 1.6 + 6) continue;
+        enemy.fan = center(tile);
+        break;
+      }
+    });
   }
 
   function entry(nest, point, skip = null) {
@@ -192,6 +224,7 @@
     if (!enemy.smash || (enemy.smash.left -= dt) > 0) return;
     const impact = enemy.smash;
     enemy.smash = null;
+    root.LongNightImpact?.blow(game, impact, 0.5, 0.06, 'slam');
     // Victims behind an intact wall are sheltered from the shock wave.
     for (const unit of [game.player, game.camp, ...game.residents, ...(game.siegeCarts || []), game.elemental]) {
       if (!(unit?.hp > 0) || unit.invuln > 0 || distance(impact, unit) > impact.size || !game.clearShot(enemy, unit)) continue;
@@ -231,6 +264,7 @@
     enemy.cooldown = BREAKER.recovery;
     enemy.clubImpact = { x: mark.x, y: mark.y, time: 0.3 };
     game.animate(enemy, 'slash', 0.44);
+    root.LongNightImpact?.blow(game, mark, 0.14, 0, 'thud');
     const target = mark.victim === 0 ? game.player : mark.victim === -1 ? game.elemental : game.residents.find(p => p.id === mark.victim);
     if (!(target?.hp > 0) || target.invuln > 0 || distance(mark, target) > BREAKER.strikeRadius ||
       distance(enemy, target) > BREAKER.reach + BREAKER.strikeRadius || !game.clearShot(enemy, target)) return;
@@ -592,6 +626,6 @@
   }
 
   root.LastStandThreats = { MONSTERS, BOSSES, BREAKER, SCOUT, CYCLOPS, spawnCyclops, windUpCyclops, tryCyclopsStrike, tryBreakerStrike, dodgeMelee, tryAshThrow, shieldedArrow,
-    NEST_HEALTH, MINOR_LAIR, SATELLITE_HEALTH, GRUNT_KIT, NEST_HEAL_DELAY, bloodGrowth, bloodCyclopsHealth, damageNest, healNest, edgeNests, cornerSatellites, tier, pressure, radius, satelliteRadius, monsterName, entry, makeEnemy,
+    NEST_HEALTH, MINOR_LAIR, SATELLITE_HEALTH, GRUNT_KIT, NEST_HEAL_DELAY, bloodGrowth, bloodCyclopsHealth, damageNest, healNest, edgeNests, cornerSatellites, tier, pressure, radius, satelliteRadius, monsterName, entry, fanWave, makeEnemy,
     spawnWanderer, refugeePeril, spread, updateCarriers, updateSatellites, settleSatelliteHit, hitSatellite, SATELLITE_STAGES, updateAbility };
 })(globalThis);

@@ -81,7 +81,11 @@
     frame(time) {
       const dt = this.last ? Math.min((time - this.last) / 1000, 0.05) : 0;
       this.last = time;
-      this.update(dt);
+      // hit feel runs on real time: a hit stop holds the simulation for a beat, the shake fades away
+      this.feelClock = (this.feelClock || 0) + dt;
+      if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 1.6);
+      if (this.hitStop > 0) this.hitStop = Math.max(0, this.hitStop - dt);
+      else this.update(dt);
       this.draw();
     }
   }

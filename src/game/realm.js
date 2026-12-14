@@ -13,10 +13,13 @@
   const nightDefense = root.LongNightDefense;
   const spellbook = root.LongNightSpells;
   const recruitment = root.LongNightRecruitment;
+  const journey = root.LongNightJourney;
+  const doom = root.LongNightDoom;
+  const impact = root.LongNightImpact;
 
   const STAFF_ASLEEP = '法杖尚未唤醒 · 回篝火旁用魔晶唤醒后才能攻击';
 
-  class Realm extends root.LongNightSettlement {
+  class Realm extends root.LongNightFortifications {
     constructor(canvas, storage = null) {
       super(canvas);
       this.storage = storage;
@@ -46,6 +49,7 @@
       this.nav.invalidate();
       this.residents.forEach((p, i) => {
         p.name = residentIdentity(team[i]);
+        if (team[i].stats) p.stats = { ...team[i].stats };
         p.tier = team[i].tier || 0;
         p.specialty = team[i].specialty;
         p.hp = residentMaxHp(p);
@@ -85,6 +89,8 @@
       this.mountSite = this.hasMount ? null : this.findMountSite();
       this.seedWildlife();
       this.map.brush = this.seedBrush();
+      if (this.stage?.lairOnly && this.map.refugees.length) this.exploration.reveal(this.map.refugees[0]);
+      if (this.stage) journey.updateGuide(this);
     }
 
     // story chapter 1: only one small lair stays on the map, without the spore nest beside it
@@ -124,14 +130,19 @@
       if (goal === 'lairBoss') return this.stageClear ? '已完成' : '远征小型魔窟';
       if (goal === 'bloodMoon') return '第 ' + Math.min(this.day, 6) + ' / 6 日';
       if (goal === 'relicCave') return '古符 ' + mark(this.parts.explore) + ' · 主巢 ' + mark(this.caveFelled);
-      if (goal === 'battle') return this.parts.battle ? '已到手' : '击败暮翼猎主';
+      if (goal === 'battle') {
+        if (this.parts.battle) return '已到手';
+        if (this.loot.some(item => item.kind === 'battle')) return '心核已掉落 · 前往拾取';
+        if (this.raid?.final && !this.raid.returning && this.raid.stage === 'siege') return '摧毁主巢核心';
+        return '赢下主巢决战';
+      }
       return '';
     }
 
     // the stage's boss is down: everyone still alive goes through to the next chapter like an evacuation
     completeStage() {
       const living = this.residents.filter(person => person.hp > 0);
-      const garrison = [...this.towers.values()].flatMap(tower => tower.garrison?.hp > 0 ? [tower.garrison] : []);
+      const garrison = [...this.towers.values()].flatMap(tower => tower.garrison ? [tower.garrison] : []);
       this.safe.push(...[...living, ...garrison].map(person => ({ ...residentRecord(person), merchant: false })));
       this.rescued = living.length + garrison.length;
       this.clearedStage = this.chapter;
@@ -148,6 +159,14 @@
 
     resetRuntime() {
       super.resetRuntime();
+      this.journey = journey.reset();
+      this.doom = null;
+      this.shake = this.hitStop = 0;
+      this.sfx = [];
+      this.speed = 1;
+      this.dangerLeft = 0;
+      this.dawnReport = this.guideTask = this.completedTask = this.goldFlight = this.soundCue = null;
+      this.inspectedWall = null;
       this.buildMode = null;
       this.farmPlotPrompt = false;
       this.farmPlotAsked = 0;
@@ -161,6 +180,9 @@
       this.defenseArea = new Set();
       this.wallChain = null;
       this.defenseVersion = -1;
+      this.fortClosed = this.fortPreview = null;
+      this.wallHistory = [];
+      this.wallSnap = true;
       this.wallAlerts = new Map();
       this.spells = [];
       this.elemental = null;
@@ -270,7 +292,8 @@
 
     replaceRefugees(old = null) {
       const range = old ? Math.min(1010, Math.max(this.territory + 35, 325 + this.relocations * 44)) : 190;
-      const place = this.chooseSite(range, range + (old ? 205 : 110), old ? null : this.firstRefugeeAngle(this.map.refugees.length), !!old);
+      const first = this.stage?.lairOnly && !old && !this.map.refugees.length;
+      const place = first && this.chooseSite(165, 220, this.map.facing, false, 0) || this.chooseSite(range, range + (old ? 205 : 110), old ? null : this.firstRefugeeAngle(this.map.refugees.length), !!old);
       if (!place) return;
       if (old) {
         this.claimed.delete(old.cell);
@@ -284,8 +307,10 @@
 
     seedWildlife() {
       for (const [kind, { sites, min, max }] of Object.entries(WILDLIFE)) {
-        for (let i = 0; i < sites; i++) {
-          const p = this.chooseSite(min, max, null, false, 0);
+        const count = this.stage?.rule === 'ash' ? Math.ceil(sites / 2) : sites;
+        for (let i = 0; i < count; i++) {
+          const starter = this.stage?.lairOnly && kind === 'rabbit' && !i;
+          const p = starter && this.chooseSite(235, 295, this.map.facing, true, 0) || this.chooseSite(min, max, null, false, 0);
           if (!p) continue;
           this.claimed.add(p.cell);
           this.herds.push({ ...p, kind, cooldown: 0, decay: 9, animal: this.makeAnimal(p, kind) });
@@ -310,6 +335,8 @@
 
     changePhase(phase) {
       super.changePhase(phase);
+      if (this.night) journey.nightfall(this);
+      if (this.night) doom.nightfall(this);
       this.wallAlerts.clear();
       if (!this.night) this.clearNightPost();
       this.syncGates();
@@ -332,6 +359,8 @@
 
     nextDay() {
       super.nextDay();
+      journey.dawn(this);
+      this.journey.scouted = false;
       const reward = this.creditBank();
       this.saveDue = true;
       this.notice(reward ? '天亮了 · 银行交付' + reward : '天亮了，居民恢复工作');
@@ -416,6 +445,8 @@
     }
 
     destroyNest(nest) {
+      const dropsHeart = this.stage?.goal === 'battle' && !nest.minor && !this.coreDefended(nest) &&
+        !this.parts.battle && !this.loot.some(item => item.kind === 'battle');
       nest.hp = 0;
       nest.repair = 360;
       nest.healDelay = 0;
@@ -427,6 +458,15 @@
         return this.notice('小型魔窟已摧毁 · 掉落 ' + threats.MINOR_LAIR.crystals + ' 枚魔晶');
       }
       this.caveFelled = true;
+      if (dropsHeart) {
+        const access = this.nav.field(this.camp.cell, false, true);
+        const point = closest(this.player, nest.entrances, p => access[cell(p.x, p.y)] >= 0 && this.nav.open(p.x, p.y, 13, true)) || this.camp;
+        const heart = { x: point.x, y: point.y, cell: cell(point.x, point.y), kind: 'battle', amount: 1 };
+        this.loot.push(heart);
+        this.tracked = heart;
+        this.exploration.reveal(heart);
+        return this.notice('主巢决战获胜 · 暮巢心核已掉落');
+      }
       this.notice(this.map.nests.every(p => p.hp <= 0 || p.minor) ? '所有外围主巢已摧毁' : '已摧毁巢穴 ' + nest.id);
     }
 
@@ -437,6 +477,11 @@
       site.remaining--;
       const person = this.makeResident(site, 'resident');
       person.refugeeOrigin = site.cell;
+      const event = this.journey.event;
+      if (event?.kind === 'rescue' && event.tile === site.cell && !event.person) {
+        event.person = person.id;
+        event.accepted = true;
+      }
       this.residents.push(person);
       site.waitingFor = person.id;
       if (order) this.notice('修道院已招募一名难民');
@@ -497,6 +542,7 @@
 
     recordResidentLoss(person, reason = '阵亡') {
       if (!this.casualties.some(record => record.id === person.id)) {
+        if (this.night) this.journey.night.losses++;
         this.casualties.push({ ...residentRecord(person), chapter: this.chapter, day: this.day, reason });
       }
     }
@@ -540,7 +586,9 @@
     interaction() {
       const p = this.player, pad = this.map.altar;
       if (pad && distance(p, pad) < 60) {
-        const label = !this.dragon ? '召唤飞龙' : this.dragon.arrival > 0 ? '等候飞龙' : '飞龙撤离';
+        const label = this.stage?.rule === 'endless' && this.journey.guardSeconds === null && !this.dragon ? '开启长夜 · 坚守 60 秒' :
+          this.journey.guardSeconds > 0 ? '守住祭坛 · ' + Math.ceil(this.journey.guardSeconds) + ' 秒' :
+          !this.dragon ? '召唤飞龙' : this.dragon.arrival > 0 ? '等候飞龙' : '飞龙撤离';
         return { kind: 'altar', label };
       }
       if (this.merchantSite && distance(p, this.merchantSite) < 81) return { kind: 'merchant', label: '营救富商 · 30 金' };
@@ -696,6 +744,17 @@
     summon() {
       if (!this.map.altar || distance(this.player, this.map.altar) >= 60) return this.notice('靠近主营地的祭坛后互动');
       if (this.dragon) return this.evacuate();
+      if (this.stage?.rule === 'endless') {
+        if (this.journey.guardSeconds === null) {
+          if (this.raid && !this.raid.returning) return this.notice('先召回远征队，再开启最后的长夜');
+          this.journey.guardSeconds = 60;
+          this.gathering = false;
+          this.changePhase('blood');
+          this.saveCheckpoint();
+          return this.notice('最后的长夜 · 坚守 60 秒后在祭坛召龙');
+        }
+        if (this.journey.guardSeconds > 0) return this.notice('守住祭坛，等候召龙时机');
+      }
       this.dragon = { arrival: 14, landing: this.dragonLanding() };
       this.gathering = true;
       this.clearNightPost();
@@ -719,7 +778,7 @@
     }
 
     toggleGather() {
-      if (!this.map.altar || this.dragon) return;
+      if (!this.map.altar || this.dragon || this.journey.guardSeconds > 0) return;
       this.gathering = !this.gathering;
       if (this.gathering) this.clearNightPost();
       this.notice(this.gathering ? '全体向主营地集结' : '已取消集结');
@@ -932,7 +991,7 @@
     updatePlayer(dt) {
       const p = this.player, joy = this.joy;
       this.staffCooldown = Math.max(0, this.staffCooldown - dt);
-      const pressed = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ||
+      const pressed = (this.shiftHeld && !this.canDragPlan(this.buildMode)) ||
         (joy && Math.hypot(joy.x - joy.baseX, joy.y - joy.baseY) >= 56);
       this.galloping = !!(this.hasMount && pressed && !p.mountResting && this.mountStamina > 0);
       super.updatePlayer(dt);
@@ -1042,8 +1101,13 @@
       this.loot = this.loot.filter(item => {
         const crystal = item.kind === 'tokens';
         if (distance(item, this.player) > (crystal ? CRYSTAL_PICKUP_RADIUS : 25)) return true;
+        if (crystal && this.night) this.journey.night.crystals += item.amount;
         if (crystal) this.crystalPickups.push({ ...item, age: 0 });
-        if (item.kind === 'battle') { this.notice('已拾取' + PARTS.battle); this.collectPart('battle'); }
+        if (item.kind === 'battle') {
+          if (item.cell !== undefined && this.tracked?.cell === item.cell) this.tracked = null;
+          this.notice('已拾取' + PARTS.battle);
+          this.collectPart('battle');
+        }
         else this[item.kind] += item.amount;
         return false;
       });
@@ -1056,6 +1120,7 @@
       if (king) shot.life = root.LongNightRules.STAFF_RANGE / 630;
       shot.damage = king ? this.staffDamage : fighterDamage(source);
       shot.spell = king;
+      impact.sound(this, king ? 'bow' : 'shot', source, king ? 0.55 : 0.3);
       if (king && this.hasMount) shot.mounted = true;
     }
 
@@ -1119,14 +1184,16 @@
     assembleExpedition() {
       const selected = new Set();
       const candidates = this.raidCandidates();
-      const roles = this.siegeCarts.length ? [['warrior', 6], ['archer', 9], ['builder', 1], ['priest', 2]] :
+      const roles = this.stage?.lairOnly ? [['warrior', 6], ['archer', 6]] :
+        this.siegeCarts.length ? [['warrior', 6], ['archer', 9], ['builder', 1], ['priest', 2]] :
         [['warrior', 7], ['archer', 9], ['priest', 2]];
       for (const [role, count] of roles) {
         const people = candidates.filter(p => p.role === role)
           .sort((a, b) => Number(!!b.specialty) - Number(!!a.specialty) || (b.tier || 0) - (a.tier || 0) || b.hp - a.hp);
         for (const person of people.slice(0, count)) selected.add(person.id);
       }
-      for (const person of candidates) if (selected.size < 18 && ['warrior', 'archer'].includes(person.role)) selected.add(person.id);
+      const limit = this.stage?.lairOnly ? 12 : 18;
+      for (const person of candidates) if (selected.size < limit && ['warrior', 'archer'].includes(person.role)) selected.add(person.id);
       this.selected = selected;
     }
 
@@ -1145,7 +1212,11 @@
         return this.notice('主巢决战需要 4 级营地和 15 至 20 名队员');
       }
       if (!final && team.some(p => ['builder', 'priest'].includes(p.role))) return this.notice('建筑师和牧师只加入主巢决战');
+      const previous = this.raid;
       super.dispatchRaid();
+      if (!this.raid || this.raid === previous) return;
+      for (const person of this.raid.team) journey.stats(person).raids++;
+      if (final) this.speed = 1;
       if (final && this.raid) {
         Object.assign(this.raid, { final: true, stage: 'approach' });
         for (const person of this.raid.team) person.fieldRepairs = 0;
@@ -1238,6 +1309,8 @@
     }
 
     assaultTarget(enemy, playerNear, victim) {
+      // the marching lord goes for the fire and smashes whatever stands in the way; its skills deal with the rest
+      if (enemy.doomBoss) return this.camp;
       if (enemy.kind === 'scout') {
         const flank = this.scoutTarget(enemy, this.enemySight(enemy, false));
         if (flank) return flank;
@@ -1249,9 +1322,25 @@
         tower.hp > 0 && d < 55 && this.clearShot(enemy, tower)) || this.camp;
     }
 
-    assaultWaypoint(enemy) { return nightDefense.approachBreach(this, enemy); }
+    assaultWaypoint(enemy) {
+      const breach = nightDefense.approachBreach(this, enemy);
+      if (breach || !enemy.fan) return breach;
+      if (!this.night || distance(enemy, this.camp) < distance(enemy.fan, this.camp) - 40) {
+        enemy.fan = null;
+        return null;
+      }
+      if (enemy.fanAt == null && distance(enemy, enemy.fan) < 32) enemy.fanAt = this.clock;
+      if (enemy.fanAt == null) return enemy.fan;
+      // hold on the line until most of the pack is up, or 10 seconds after the first arrived, then all charge
+      const pack = this.enemies.filter(e => e.fan && e.packId === enemy.packId && e.hp > 0);
+      const ready = pack.filter(e => e.fanAt != null);
+      if (ready.length < pack.length * 0.75 && this.clock - Math.min(...ready.map(e => e.fanAt)) < 10) return enemy.fan;
+      for (const e of pack) e.fan = e.fanAt = null;
+      return null;
+    }
 
     assaultRoute(enemy) {
+      if (enemy.doomBoss) return 'breach';
       if (!this.night) return true;
       if (enemy.kind === 'breaker' || enemy.kind === 'cyclops') return 'breach';
       return ['scout', 'ash', 'priest'].includes(enemy.kind) ? 'flank' : true;
@@ -1273,7 +1362,11 @@
         (this.defendsNest(e) || distance(e, nest) < threats.radius(nest)));
     }
 
-    coreDefended(nest) { return !nest.coreOpen || this.nestGuards(nest).length > 0; }
+    coreDefended(nest) {
+      if (!nest.coreOpen) return true;
+      if (this.stage?.goal === 'battle' && !nest.minor && !(this.raid?.stage === 'siege' && expedition.active(this, nest))) return true;
+      return this.nestGuards(nest).length > 0;
+    }
 
     wakeNest(nest, target, count, expedition = false) {
       const guards = this.nestGuards(nest).filter(e => !e.boss);
@@ -1316,7 +1409,8 @@
       if (nest.alert && nest.firstGuardDefeated && !guards.length) {
         nest.alert = nest.counterattack = nest.reinforced = false;
         nest.coreOpen = true;
-        this.notice((nest.minor ? '小型魔窟' : '巢穴 ' + nest.id) + ' 的核心已暴露，攻城车可以破坏巢体');
+        this.notice(this.stage?.goal === 'battle' && !nest.minor ? '守卫已清除 · 发起主巢决战夺取暮巢心核' :
+          (nest.minor ? '小型魔窟' : '巢穴 ' + nest.id) + ' 的核心已暴露，攻城车可以破坏巢体');
       }
       if (entry && (!nest.occupied || !nest.alert) && !nest.coreOpen) {
         const boss = nest.firstGuardDefeated && guards.find(enemy => enemy.boss);
@@ -1343,25 +1437,34 @@
       threats.healNest(nest, dt, 1);
       if (!expedition.active(this, nest)) this.checkNestIntruders(nest, intruders, dt);
       if (!this.night || this.phase === 'blood' || !this.raidFronts(this.phase).includes(nest)) return;
-      if (this.openingNight && this.openingWaves >= 3) return;
+      if (this.openingNight && this.openingWaves >= 3 || doom.active(this)) return;
       nest.spawn -= dt;
       if (nest.spawn > 0) return;
       const spawn = threats.entry(nest, this.camp), flank = threats.entry(nest, this.camp, spawn);
       if (this.openingNight) {
-        const count = Math.max(1, Math.round(2 * (this.day + 1 + Number(this.openingWaves === 0)) * (this.stage?.raidScale || 1)));
-        for (let i = 0; i < count; i++) threats.makeEnemy(this, i % 3 === 2 ? flank : spawn, 'grunt');
+        const count = journey.firstWave(this, Math.max(1, Math.round(2 * (this.day + 1 + Number(this.openingWaves === 0)) * (this.stage?.raidScale || 1))));
+        const wave = [];
+        for (let i = 0; i < count; i++) {
+          const point = !this.stage?.lairOnly && i % 3 === 2 ? flank : spawn;
+          const raider = threats.makeEnemy(this, point, 'grunt');
+          if (raider && this.stage?.lairOnly) raider.hp = raider.maxHp = this.day === 1 ? 1 : 3;
+          wave.push(raider);
+        }
+        threats.fanWave(this, wave, spawn);
         this.openingWaves++;
-        nest.spawn = 36;  // three waves spread over the 90-second night
+        nest.spawn = this.stage?.lairOnly ? 25 : 36;
         return;
       }
       const roles = this.assaultRoster();
       const start = nest.raidRosterIndex || 0;
       const baseCount = Math.round(6 * this.enemyPressure);
-      const count = Math.max(1, Math.round((baseCount + Number(start === 0)) * (this.stage?.raidScale || 1)));
+      const count = journey.firstWave(this, Math.max(1, Math.round((baseCount + Number(start === 0)) * (this.stage?.raidScale || 1))));
+      const wave = [];
       for (let i = 0; i < count; i++) {
         const kind = roles[(start + i) % roles.length];
-        threats.makeEnemy(this, kind === 'scout' ? flank : spawn, kind);
+        wave.push(threats.makeEnemy(this, kind === 'scout' ? flank : spawn, kind));
       }
+      threats.fanWave(this, wave, spawn);
       nest.raidRosterIndex = start + count;
       nest.spawn = 40;  // three waves a night, each twice the old size
       if (this.day >= 4 && !this.stage?.lairOnly) threats.spread(this, nest);
@@ -1369,6 +1472,7 @@
 
     assaultRoster() {
       const roles = ['grunt', 'grunt', 'scout'];
+      if (this.stage?.rule === 'pass' && this.day >= 3) roles.push('bat', 'bat', 'bat', 'bat');
       if (this.day >= 4) roles.push('breaker');
       if (this.day >= 5) roles.push('ash');
       if (this.day >= 7) roles.push('priest', 'coffin', 'bat', 'bat');
@@ -1376,27 +1480,39 @@
     }
 
     sendBloodWave(dt) {
+      if (doom.active(this)) return;
       const wave = this.bloodWave;
       const fronts = this.raidFronts('blood');
-      if (!fronts.length) return;
+      if (!fronts.length && this.journey.guardSeconds === null) return;
+      // If all caves were sealed, the last blood moon draws stragglers from the wilderness.
+      if (!fronts.length && !this.journey.lastFront) {
+        this.journey.lastFront = this.chooseSite(760, 1050, this.map.facing, true);
+        if (!this.journey.lastFront) return;
+      }
       if (!wave.left) {
         if ((wave.wait -= dt) > 0) return;
         // 30 a wave at the first blood moon, 10 more a wave every blood moon after
-        wave.left = Math.max(1, Math.round(root.LongNightRules.bloodWaveSize(this.day) * (this.stage?.raidScale || 1)));
+        wave.left = journey.firstWave(this, Math.max(1, Math.round(root.LongNightRules.bloodWaveSize(this.day) * (this.stage?.raidScale || 1))));
         for (const nest of fronts) if (this.day >= 4 && !this.stage?.lairOnly) threats.spread(this, nest);
       }
       const roles = this.assaultRoster();
+      const packs = new Map();
       while (wave.left > 0) {
         const index = wave.sent;
-        const nest = fronts[index % fronts.length], kind = roles[Math.floor(index / fronts.length) % roles.length];
-        const main = threats.entry(nest, this.camp);
-        const spawn = kind === 'scout' ? threats.entry(nest, this.camp, main) : main;
+        const nest = fronts[index % Math.max(1, fronts.length)];
+        const kind = roles[Math.floor(index / Math.max(1, fronts.length)) % roles.length];
+        const main = nest ? threats.entry(nest, this.camp) : this.journey.lastFront;
+        const spawn = nest && kind === 'scout' ? threats.entry(nest, this.camp, main) : main;
         const enemy = threats.makeEnemy(this, spawn, kind);
-        if (!enemy) return;
+        if (!enemy) break;
         enemy.bloodWave = true;
+        if (!packs.has(main)) packs.set(main, []);
+        packs.get(main).push(enemy);
         wave.left--;
         wave.sent++;
       }
+      for (const [origin, pack] of packs) threats.fanWave(this, pack, origin);
+      if (wave.left > 0) return;
       wave.wait = root.LongNightRules.BLOOD_WAVE.interval;
     }
 
@@ -1417,12 +1533,20 @@
       }
       damage *= 1 + Math.max(source?.blessedAttack > 0 ? 0.25 : 0, source?.grace?.bonus || 0);
       damage *= 1 + (enemy.starSeal?.exposure || 0);
+      if ((enemy.doomBoss || enemy.doomCore) && (source?.garrison || this.siegeCarts.includes(source))) damage *= root.LongNightRules.DOOM.siegeWeakness;
+      if (Number.isFinite(source?.x) && (source.x !== enemy.x || source.y !== enemy.y)) enemy.hitFrom = angleTo(source, enemy);
       const nest = enemy.nest;
       if (!enemy.finalBoss && nest && nest.hp > 0 && source && !this.night && !this.inPursuit(nest, source)) damage = Math.max(0.25, damage * 0.25);
       const blocked = Math.min(enemy.shield || 0, damage);
       if (blocked) enemy.shield -= blocked;
       damage -= blocked;
       if (enemy.kind === 'cyclops' && enemy.eyeOpen > 0) damage *= 1.35;
+      const fighter = source?.garrison || source;
+      if (fighter?.role && enemy.hp > 0 && damage > 0) {
+        const record = journey.stats(fighter);
+        record.damage += Math.min(enemy.hp, damage);
+        if (damage >= enemy.hp) record.kills++;
+      }
       this.hurt(enemy, damage);
       if (interrupt && source === this.player && (enemy.wallCharge > 0 || enemy.pounce)) {
         enemy.wallCharge = 0; enemy.pounce = null; enemy.stunned = 0.75; enemy.ability = 2.5;
@@ -1568,7 +1692,13 @@
         unit.ward -= absorbed;
         damage -= absorbed;
       }
+      if (damage > 0 && (unit === this.player || unit === this.camp)) {
+        journey.danger(this, unit === this.player ? '国王受伤' : '营地遇袭');
+        if (unit === this.camp && this.night) this.journey.night.campDamage += Math.min(unit.hp, damage);
+      }
+      const before = unit.hp;
       super.hurt(unit, damage);
+      if (damage > 0) this.feelHurt(unit, before);
       const tile = unit.hp <= 0 ? cell(unit.x, unit.y) : -1;
       if (this.towers.get(tile) !== unit) return;
       if (unit.garrison) this.recordResidentLoss(unit.garrison, '弓塔被毁');
@@ -1580,6 +1710,25 @@
         this.plans.delete(tile);
       }
       this.notice('弓塔被摧毁');
+      impact.blow(this, unit, 0.4, 0.05, 'crash');
+    }
+
+    // sounds and shakes for a blow that landed (the frame loop spends them; see impact.js)
+    feelHurt(unit, before) {
+      if (unit === this.player) return impact.blow(this, unit, 0.22, 0, 'hurt');
+      if (unit === this.camp) return impact.blow(this, unit, 0.15, 0, 'thud');
+      if (!('pursuer' in unit) || before <= 0 || unit.hp <= 0) return;
+      impact.sound(this, 'hit', unit, unit.boss || unit.doomCore ? 1 : 0.55);
+    }
+
+    // a monster just died: a burst where it stood, plus the reckoning's own bookkeeping
+    enemyFell(enemy) {
+      const big = enemy.boss || enemy.doomCore || enemy.kind === 'cyclops' || enemy.kind === 'breaker' || enemy.kind === 'coffin';
+      this.effects.push({ from: { x: enemy.x, y: enemy.y }, to: { x: enemy.x, y: enemy.y }, kind: 'burst', big,
+        angle: enemy.hitFrom ?? 0, color: enemy.doomCore ? '#e58cff' : enemy.flying ? '#b9a6e0' : '#d9c4a2', life: big ? 0.6 : 0.42, duration: big ? 0.6 : 0.42 });
+      if (big) impact.blow(this, enemy, enemy.boss || enemy.doomCore ? 0.45 : 0.2, enemy.boss ? 0.07 : 0.03, 'kill');
+      else impact.sound(this, 'kill', enemy, 0.7);
+      doom.fell(this, enemy);
     }
 
     hitRaidTarget(target, damage) { threats.damageNest(target, damage); }
@@ -1589,6 +1738,11 @@
     attackWall(enemy, wall, dt, damage) {
       if (damage === undefined && enemy.kind === 'cyclops') return threats.windUpCyclops(this, enemy, wall, cell(wall.x, wall.y));
       wall = this.walls.get(wall.gateId) || wall;
+      const lord = damage === undefined && enemy.doomBoss;
+      if (lord) {
+        damage = root.LongNightRules.DOOM.wallDamage;
+        this.animate(enemy, 'slash', 0.4);
+      }
       const charge = damage === undefined && enemy.kind === 'breaker' && !(enemy.starSeal?.silence > 0);
       if (charge) {
         enemy.walking = false;
@@ -1602,7 +1756,16 @@
       const tile = cell(wall.x, wall.y), tracked = this.walls.get(tile) === wall, previous = wall.hp;
       super.attackWall(enemy, wall, dt, damage);
       if (charge) enemy.cooldown = enemy.boss ? 1.8 : 1.5;
-      if (tracked && !wall.temporary) nightDefense.recordWallHit(this, wall, tile, previous);
+      if (lord) enemy.cooldown = root.LongNightRules.DOOM.wallCooldown;
+      if (tracked && !wall.temporary) {
+        nightDefense.recordWallHit(this, wall, tile, previous);
+        journey.wallHit(this, wall, previous, enemy);
+        if (wall.hp <= 0) impact.blow(this, wall, wall.gate ? 0.5 : 0.3, wall.gate ? 0.08 : 0.04, 'crash');
+        else if (previous > wall.hp) {
+          impact.sound(this, wall.rank > 1 ? 'stone' : 'wood', wall, damage >= 5 ? 1 : 0.6);
+          if (damage >= 5) impact.shake(this, 0.18, wall);
+        }
+      }
     }
 
     friendlyMovement(actor) {
@@ -1629,6 +1792,7 @@
     }
 
     safeHuntingGround(point) {
+      if (this.stage?.lairOnly && this.day === 1 && distance(point, this.camp) > 560) return false;
       return !this.map.nests.some(n => n.hp > 0 && distance(point, n) < threats.radius(n) + 55) &&
         !this.satelliteNests.some(n => n.hp > 0 && distance(point, n) < threats.satelliteRadius(n) + 55) &&
         !this.enemies.some(e => e.hp > 0 && !e.retreated && distance(point, e) < 95);
@@ -1660,7 +1824,8 @@
           let best = Infinity;
           for (const { animal } of this.herds) {
             if (!valid(animal)) continue;
-            const score = canShoot(animal) ? distance(person, animal) * 0.25 : access(animal) * SIZE;
+            let score = canShoot(animal) ? distance(person, animal) * 0.25 : access(animal) * SIZE;
+            if (this.stage?.lairOnly && !this.journey.milestones.hunt && animal.kind === 'rabbit' && distance(person, animal) < 450) score -= 500;
             if (score < best) { best = score; prey = animal; }
           }
         }
@@ -1717,11 +1882,21 @@
     }
 
     hurtAnimal(prey, source, damage) {
+      if (prey.hp <= 0) return;
       this.hurt(prey, damage);
       if (prey.hp <= 0) {
         const gold = WILDLIFE[prey.kind].gold;
+        const event = this.journey.event;
+        if (event?.kind === 'beast' && event.accepted && journey.target(this) === prey) {
+          this.coins += 12;
+          this.journey.event = null;
+          this.notice('巨兽已倒下 · 赏金 12 金');
+        }
         if (source === this.player) this.loot.push({ x: prey.x, y: prey.y, kind: 'coins', amount: gold });
         else {
+          journey.stats(source).hunts += gold;
+          if (this.stage?.lairOnly && !this.journey.milestones.hunt) source.huntReturning = true;
+          this.journey.milestones.hunt = true;
           source.carrying = (source.carrying || 0) + gold;
           this.releaseHunt(source);
           source.huntCheckAt = this.clock;
@@ -1737,7 +1912,7 @@
     escortRefugee(person, dt) { return recruitment.follow(this, person, dt); }
 
     workOrDefend(person, dt) {
-      if (recruitment.step(this, person, dt)) return;
+      if (journey.escort(this, person, dt) || recruitment.step(this, person, dt)) return;
       if (person.role === 'resident' && !person.merchant && (!this.night || this.inTerritory(person)) && this.trade(person, dt)) return;
       if (this.night) return this.holdCamp(person, dt);
       const defending = this.defending && (person.role === 'archer' || person.role === 'warrior' || person.role === 'priest');
@@ -1747,6 +1922,13 @@
         return this.holdNightPost(person, dt);
       }
       if (person.merchant || person.role === 'resident') return super.workOrDefend(person, dt);
+      if (!this.tutorial && this.phaseLeft <= 30 && person.role === 'archer') {
+        this.releaseHunt(person);
+        person.activity = '黄昏回防';
+        if (distance(person, this.camp) > 55) return this.travel(person, this.camp, 137, dt);
+        if (person.carrying) this.deliverGold(person);
+        return this.interceptNightAttack(person, dt);
+      }
       if (person.role === 'builder') return this.build(person, dt);
       if (person.role === 'archer' && (person.huntReturning || person.hp < residentMaxHp(person))) {
         this.releaseHunt(person);
@@ -1802,6 +1984,12 @@
 
     deliverGold(person) {
       this.coins += person.carrying;
+      if (person.role === 'archer') this.journey.milestones.income = true;
+      if (!this.journey.firstDelivery) {
+        this.journey.firstDelivery = true;
+        this.goldFlight = { ...this.screen(person), left: .95 };
+        this.soundCue = 'coin';
+      }
       this.notice(residentName(person) + ' 带回 ' + person.carrying + ' 金币');
       person.carrying = 0;
     }
@@ -1997,7 +2185,9 @@
       for (const tower of this.towers.values()) {
         const rules = TOWER_RANKS[tower.rank || 1];
         tower.cooldown -= dt;
-        const enemy = tower.cooldown <= 0 && closest(tower, this.enemies, (e, d) => e.hp > 0 && d < rules.range);
+        // towers turn on the marching lord or its core whenever they can reach it (the reckoning is their fight)
+        const enemy = tower.cooldown <= 0 && (closest(tower, this.enemies, (e, d) => (e.doomBoss || e.doomCore) && e.hp > 0 && d < rules.range) ||
+          closest(tower, this.enemies, (e, d) => e.hp > 0 && d < rules.range));
         if (enemy) {
           this.hitEnemy(enemy, rules.damage, { ...tower, hp: 1 }, true, 'shot');
           this.strikeFx(tower, enemy, 'dart', '#ffe1a1');
@@ -2028,7 +2218,7 @@
           // on any expedition it shells the target nest's guards; parked at the camp it shells raiders at night
           const guarding = !leader && this.night && distance(cart, this.camp) < 120;
           if ((leader || guarding) && cart.cooldown <= 0) {
-            const valid = e => e.hp > 0 && !e.retreated && !e.boss && !e.flying && (!nest || e.nest === nest) &&
+            const valid = e => e.hp > 0 && !e.retreated && (!e.boss || e.doomBoss) && !e.flying && (!nest || e.nest === nest) &&
               distance(cart, e) <= rules.range;
             const hit = this.siegeAim(cart, valid, rules.radius);
             if (hit) this.siegeVolley(cart, hit, rules, valid);
@@ -2061,6 +2251,8 @@
       cart.blast = { ...hit, size: rules.radius, time: 0.45 };
       if (this.raid) this.raid.barrage = { ...hit, size: rules.radius, time: 0.4 };
       this.launchSiegeStone(cart, hit);
+      impact.sound(this, 'boom', hit);
+      impact.shake(this, group.length >= 4 ? 0.22 : 0.12, hit);
     }
 
     launchSiegeStone(cart, target) {
@@ -2071,12 +2263,33 @@
     }
 
     update(dt) {
+      if (this.state === 'playing' && !this.modal) {
+        if (this.dawnReport && (this.dawnReport.left -= dt) <= 0) this.dawnReport = null;
+        if (this.goldFlight && (this.goldFlight.left -= dt) <= 0) this.goldFlight = null;
+        if (this.completedTask && (this.completedTask.left -= dt) <= 0) this.completedTask = null;
+      }
+      this.speed = Math.min(this.speed, journey.cap(this));
+      // Keep collision, pathfinding and cooldown steps identical to normal play.
+      for (let i = 0; i < this.speed; i++) {
+        this.stepRealm(dt);
+        if (this.state !== 'playing' || this.modal) break;
+      }
+    }
+
+    stepRealm(dt) {
       this.clock += dt;
       this.messageTimer = Math.max(0, this.messageTimer - dt);
       if (this.tutorial) root.LongNightTutorial.update(this, dt);
       if (this.state !== 'playing' || this.modal) return;
       this.startedAt += dt;
-      if (!this.tutorial) this.updateCycle(dt);
+      this.dangerLeft = Math.max(0, this.dangerLeft - dt);
+      if (this.journey.guardSeconds !== null) {
+        this.journey.guardSeconds = Math.max(0, this.journey.guardSeconds - dt);
+        this.phaseLeft = Math.max(10, this.journey.guardSeconds);
+      } else if (!this.tutorial) {
+        if (!this.night && this.phaseLeft > 30 && this.phaseLeft - dt <= 30) this.soundCue = 'dusk';
+        this.updateCycle(dt);
+      }
       this.retireInactiveBosses();
       this.ashFields = this.ashFields.filter(field => (field.time -= dt) > 0);
       this.syncGates();
@@ -2091,6 +2304,7 @@
       }
       if (this.dragon) this.dragon.arrival = Math.max(0, this.dragon.arrival - dt);
       this.updateArmy(dt);
+      doom.update(this, dt);
       for (const e of this.enemies) {
         if (e.hp > 0 && e.bleed > 0) {
           e.bleed -= dt;
@@ -2121,7 +2335,7 @@
       }
       this.updateShots(dt);
       for (const e of this.enemies) {
-        if (e.boss && !e.nest?.minor && e.hp <= 0 && !this.parts.battle && !this.loot.some(p => p.kind === 'battle')) {
+        if (this.stage?.goal !== 'battle' && e.boss && !e.nest?.minor && e.hp <= 0 && !this.parts.battle && !this.loot.some(p => p.kind === 'battle')) {
           this.bossWins++;
           if (this.bossWins >= BOSS_DROP_LIMIT || Math.random() < 0.48) this.loot.push({ x: e.x, y: e.y, kind: 'battle', amount: 1 });
           else this.notice(PARTS.battle + '未掉落 · 保底 ' + this.bossWins + '/' + BOSS_DROP_LIMIT);
@@ -2140,6 +2354,7 @@
       for (const person of this.residents) if (person.hp <= 0) this.recordResidentLoss(person);
       this.effects = this.effects.filter(e => (e.life -= dt) > 0);
       this.collectLoot(dt);
+      journey.update(this, dt);
       if (this.camp.hp <= 0) this.fail('主营地被摧毁');
       else if (this.player.hp <= 0) this.respawn();
       else if (this.nearCamp && !(this.player.healBlock > this.clock)) this.player.hp = Math.min(this.player.maxHp, this.player.hp + CAMP_HEAL_PER_SECOND * dt);
@@ -2168,7 +2383,8 @@
       if (this.state !== 'campaign') return;
       this.state = 'playing';
       this.atlasPick = null;
-      if (this.stage) this.notice('第 ' + this.chapter + ' 章「' + this.stage.title + '」' + (this.stage.goalText ? ' · 目标：' + this.stage.goalText : ''));
+      if (this.guideTask) this.notice('王城陷落了 · 沿金色标记寻找幸存者');
+      else if (this.stage) this.notice('第 ' + this.chapter + ' 章「' + this.stage.title + '」' + (this.stage.goalText ? ' · 目标：' + this.stage.goalText : ''));
       this.saveCheckpoint();
     }
 
@@ -2253,6 +2469,7 @@
       }
       if (this.state === 'safe') return;
       if (this.modal) { if (code === 'Escape' || code === 'KeyM' || code === 'KeyR' && this.modal === 'magic') this.modal = null; return; }
+      if (!this.tutorial && !this.sidePanel && /^Digit[123]$/.test(code)) return journey.speed(this, Number(code.at(-1)));
       if (this.sidePanel && /^Digit[1-9]$/.test(code)) {
         const item = root.LastStandRealmView.buttons(this).find(button => button.shortcut === code);
         if (item) item.run();
@@ -2274,16 +2491,15 @@
         else if (this.nightPostAiming) this.nightPostAiming = false;
         else if (this.buildMode === 'field') this.cancelBuildMode();
         else if (this.sidePanel) this.setPanel(null);
+        else if (this.buildMode) this.cancelBuildMode();
+        else if (this.inspectedWall != null) this.inspectedWall = null;
         else this.openModal('pause');
       }
     }
 
     get shiftHeld() { return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'); }
 
-    keyUp(code) {
-      super.keyUp(code);
-      if (code.startsWith('Shift') && !this.shiftHeld) this.wallChain = null;
-    }
+
 
     pointerUp(id, touch, canceled = false, button = 0) {
       if (touch || canceled || button === 0) super.pointerUp(id, touch);
@@ -2329,23 +2545,13 @@
         }
         return;
       }
-      // build mode: left-click (or tap) confirms; right-click on a plan or an unbuilt farm cancels it,
-      // anywhere else it leaves the mode
       if (this.buildMode && button === 2 && !touch) {
+        if (this.wallChain) { this.wallChain = null; return; }
         if (this.cancelPlan(this.worldPoint(x, y, 0))) return;
         return this.cancelBuildMode();
       }
-      if (this.buildMode && button === 0 && !touch && this.shiftHeld && this.canDragPlan(this.buildMode)) {
-        // walls and stone upgrades: hold Shift and click corner after corner; each click lays the
-        // segment from the previous corner, and the first click is a single tile
-        const at = this.worldPoint(x, y), chain = this.wallChain?.kind === this.buildMode ? this.wallChain : null;
-        if (!chain) {
-          this.buildWall(at);
-          this.wallChain = { kind: this.buildMode, last: at };
-        } else if (cell(at.x, at.y) !== cell(chain.last.x, chain.last.y) && this.planLine(chain.kind, chain.last, at) !== undefined) {
-          chain.last = at;
-        }
-        return;
+      if (button === 0 && this.canDragPlan(this.buildMode)) {
+        return this.drawWallPoint(this.worldPoint(x, y));
       }
       if (this.buildMode && (button === 0 || touch)) {
         return this.buildWall(this.worldPoint(x, y, 0));
@@ -2364,7 +2570,15 @@
       }
       if (button !== 0) return;
       this.inspectedResident = this.residentAt(x, y);
+      this.inspectedWall = null;
       if (this.inspectedResident) return;
+      const point = this.worldPoint(x, y);
+      const tile = cell(point.x, point.y);
+      const wall = this.walls.get(tile);
+      if (wall && !wall.temporary && this.exploration.has(point)) {
+        this.inspectedWall = wall.gateId ?? tile;
+        return;
+      }
       if (touch) return expedition.regroup(this, this.worldPoint(x, y));
       Object.assign(this.pointer, { x, y, used: true, hover: true, down: true });
       this.attackStaff(false);

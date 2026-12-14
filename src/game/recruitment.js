@@ -34,9 +34,12 @@
 
   function trip(game) { return board(game)?.trip; }
 
-  function member(game, person) {
-    const group = trip(game);
+  function inTrip(group, person) {
     return !!group && (group.priest === person.id || group.escorts.includes(person.id));
+  }
+
+  function member(game, person) {
+    return inTrip(trip(game), person) || !!game.journey?.event?.guards?.includes(person.id);
   }
 
   function passenger(game, person) { return !!trip(game)?.passengers.includes(person.id); }
@@ -48,7 +51,7 @@
   }
 
   function available(game, person) {
-    return person.arrived && person.hp >= residentMaxHp(person) * 0.7 && !person.follow &&
+    return !game.journey?.event?.guards?.includes(person.id) && person.arrived && person.hp >= residentMaxHp(person) * 0.7 && !person.follow &&
       !game.raid?.team.includes(person) && distance(person, game.camp) < 210;
   }
 
@@ -142,8 +145,9 @@
   }
 
   function step(game, person, dt) {
-    if (!member(game, person)) return false;
-    const group = trip(game), returning = group.target === null;
+    const group = trip(game);
+    if (!inTrip(group, person)) return false;
+    const returning = group.target === null;
     const priest = resident(game, group.priest);
     const homeDistance = distance(person, game.camp);
     person.activity = returning ? '招募队返回' : person === priest ? '前往难民营' : '随队护送';
