@@ -980,7 +980,7 @@
     combatAim(assist, height = SHOT_HEIGHT) {
       if (assist) {
         const target = closest(this.player, this.enemies, (enemy, d) =>
-          enemy.hp > 0 && d < root.LongNightRules.STAFF_RANGE && this.exploration.has(enemy) && this.clearShot(this.player, enemy));
+          enemy.hp > 0 && d < root.LongNightRules.STAFF_RANGE && this.exploration.has(enemy) && this.clearShot(this.player, enemy, undefined, 'walls'));
         if (target) return target;
       }
       if (!this.touchMode && this.pointer.used && this.worldInputAt(this.pointer.x, this.pointer.y)) {
@@ -1122,7 +1122,10 @@
       const king = source === this.player;
       super.shoot(source, angle, king ? 630 : speed, king ? '#b7a1ff' : color);
       const shot = this.shots[this.shots.length - 1];
-      if (king) shot.life = root.LongNightRules.STAFF_RANGE / 630;
+      if (king) {
+        shot.life = root.LongNightRules.STAFF_RANGE / 630;
+        shot.wallPass = 'walls';
+      }
       shot.damage = king ? this.staffDamage : fighterDamage(source);
       shot.spell = king;
       impact.sound(this, king ? 'bow' : 'shot', source, king ? 0.55 : 0.3);
@@ -2080,6 +2083,8 @@
       if (person.carrying && d > 56) {
         return this.travel(person, this.camp, 137, dt);
       }
+      // nothing to fight: archers and warriors spread out along the walls to keep watch, priests behind them (2026-12-15)
+      if ((archer || warrior || person.role === 'priest') && !this.nightPost && nightDefense.guardWall(this, person, dt)) return;
       const angle = person.id * 2.4, radius = warrior ? 70 : archer ? 52 : 32;
       const station = { x: this.camp.x + Math.cos(angle) * radius, y: this.camp.y + Math.sin(angle) * radius };
       const target = this.restSpot(station);

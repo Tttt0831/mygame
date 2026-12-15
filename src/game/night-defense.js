@@ -58,7 +58,59 @@
   function holdWall(game, person, post, dt) {
     if (post && [...game.wallAlerts.values()].some(alert => alert.kind === 'breach' && distance(alert, post) < 32)) return false;
     const line = chooseLine(game, person, post);
+    return !!line && holdLine(game, person, line, dt);
+  }
+
+  // ---- quiet-night watch (2026-12-15): with no threat at hand, archers and warriors spread evenly along the walls ----
+  const watches = new WeakMap();
+  const watchmen = game => game.residents.filter(p => p.hp > 0 && (p.role === 'archer' || p.role === 'warrior' || p.role === 'priest') &&
+    !p.carrying && !p.huntReturning && !game.raid?.team.includes(p));
+
+  // the wall sections to watch, in order around the campfire. Only the outer face of the defences counts:
+  // a wall whose far side is still inside another ring is left to the ring outside it.
+  function watchLines(game) {
+    const lines = wallLines(game);
+    const outer = lines.filter(line => game.beyondWalls({ x: line.wall.x + line.dx * SIZE, y: line.wall.y + line.dy * SIZE }));
+    const angle = line => Math.atan2(line.wall.y - game.camp.y, line.wall.x - game.camp.x);
+    return (outer.length ? outer : lines).sort((a, b) => angle(a) - angle(b) || a.tile - b.tile);
+  }
+
+  // archers, warriors and priests are each spaced evenly round the ring, warriors half a step and priests
+  // a quarter step behind the archers, so every stretch of wall gets a mix and a healer is never far
+  function watchPlan(game) {
+    const cached = watches.get(game);
+    if (cached?.clock === game.clock) return cached.plan;
+    const plan = new Map(), lines = watchLines(game), guards = watchmen(game).sort((a, b) => a.id - b.id);
+    if (lines.length) for (const [role, phase] of [['archer', 0.5], ['warrior', 0], ['priest', 0.25]]) {
+      const team = guards.filter(p => p.role === role);
+      team.forEach((p, k) => plan.set(p, lines[Math.floor((k + phase) * lines.length / team.length) % lines.length]));
+    }
+    watches.set(game, { clock: game.clock, plan });
+    return plan;
+  }
+
+  function guardWall(game, person, dt) {
+    const line = watchPlan(game).get(person);
     if (!line) return false;
+    if (person.role === 'priest') return tendLine(game, person, line, dt);
+    if (!holdLine(game, person, line, dt)) return false;
+    if (person.activity === '沿墙守备') person.activity = '沿墙戒备';
+    return true;
+  }
+
+  // a priest keeps a few steps back from its stretch of wall, out of reach over the top, and heals from there
+  // (healing itself runs every frame in tendWounded). When monsters press a wall nearby it moves behind that one.
+  function tendLine(game, person, line, dt) {
+    const pressed = chooseLine(game, person, null) || line;
+    const offset = (person.id % 3 - 1) * 8;
+    const p = { x: pressed.inside.x - pressed.dx * 30 - pressed.dy * offset, y: pressed.inside.y - pressed.dy * 30 + pressed.dx * offset };
+    const station = game.nav.open(p.x, p.y, 9, true) ? p : pressed.inside;
+    person.activity = pressed === line ? '墙后照应' : '墙后支援';
+    if (distance(person, station) > 8) game.travel(person, station, 125, dt);
+    return true;
+  }
+
+  function holdLine(game, person, line, dt) {
     const archer = person.role === 'archer';
     const offset = (person.id % 5 - 2) * 5;
     const row = archer ? -8 : 5;
@@ -146,5 +198,5 @@
     return best;
   }
 
-  root.LongNightDefense = { holdWall, recordWallHit, updateAlerts, approachBreach };
+  root.LongNightDefense = { holdWall, guardWall, watchPlan, recordWallHit, updateAlerts, approachBreach };
 })(globalThis);

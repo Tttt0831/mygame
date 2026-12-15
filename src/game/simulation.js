@@ -254,7 +254,7 @@
           shot.x += shot.vx * dt / steps;
           shot.y += shot.vy * dt / steps;
           const i = cell(shot.x, shot.y);
-          if (this.nav.blocked(i, !shot.hostile) && (shot.wallPass !== i || this.nav.terrain(i))) { this.hitStructure(shot, i); return false; }
+          if (this.nav.blocked(i, !shot.hostile) && !this.passesWall(shot.wallPass, i)) { this.hitStructure(shot, i); return false; }
           if (this.hitShotActor(shot)) return false;
           if (this.hitStructure(shot, i)) return false;
         }
@@ -390,9 +390,16 @@
       const count = Math.ceil(distance(a, b) / 14);
       for (let i = 1; i <= count; i++) {
         const tile = cell(a.x + (b.x - a.x) * i / count, a.y + (b.y - a.y) * i / count);
-        if (this.nav.blocked(tile, friendly) && (tile !== wallPass || this.nav.terrain(tile))) return false;
+        if (this.nav.blocked(tile, friendly) && !this.passesWall(wallPass, tile)) return false;
       }
       return true;
+    }
+
+    // `wallPass` lets a shot through one wall tile (archers firing over their own section),
+    // or through every wall and gate when it is 'walls' (the king's staff, 2026-12-15); terrain always stops it
+    passesWall(wallPass, tile) {
+      if (this.nav.terrain(tile)) return false;
+      return wallPass === tile || wallPass === 'walls' && this.walls.has(tile);
     }
 
     updateWorld(dt) {

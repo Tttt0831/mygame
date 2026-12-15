@@ -1349,6 +1349,69 @@
       check('补上破口后清除提示', !siege.wallAlerts.has(tile));
     }
     {
+      // quiet night: archers and warriors spread evenly along the ring instead of crowding the campfire
+      const watch = new LastStandRealm.Realm(document.createElement('canvas'));
+      watch.restart();
+      watch.camp.level = 1;
+      watch.map.ruins.clear();
+      watch.map.brush.clear();
+      watch.residents.length = 0;
+      const cc = watch.camp.cell;
+      for (let y = -5; y <= 5; y++) for (let x = -5; x <= 5; x++) if (Math.abs(x) === 5 || Math.abs(y) === 5) watch.createWall(cc + y * COLS + x);
+      watch.nav.invalidate();
+      watch.changePhase('night');
+      watch.updateDefense();
+      watch.enemies.length = 0;
+      const guards = [];
+      for (let k = 0; k < 8; k++) {
+        const person = watch.makeResident(watch.camp, k % 2 ? 'warrior' : 'archer', undefined, true);
+        Object.assign(person, { x: watch.camp.x, y: watch.camp.y });
+        guards.push(person);
+      }
+      const healers = [0, 1].map(() => {
+        const priest = watch.makeResident(watch.camp, 'priest', undefined, true);
+        Object.assign(priest, { x: watch.camp.x, y: watch.camp.y });
+        return priest;
+      });
+      watch.residents.push(...guards, ...healers);
+      for (let i = 0; i < 140; i++) watch.updateResidents(0.05);
+      const nearWall = p => [...watch.walls.values()].some(w => distance(w, p) < 1.6 * LastStandMap.SIZE);
+      const sides = new Set(guards.map(p => Math.round(Math.atan2(p.y - watch.camp.y, p.x - watch.camp.x) / (Math.PI / 2))));
+      const plan = LongNightDefense.watchPlan(watch);
+      check('无敌情的夜里弓箭手和战士自动散开到城墙边戒备', guards.every(nearWall) &&
+        guards.every(p => p.activity === '沿墙戒备') && new Set(guards.map(p => plan.get(p)?.tile)).size === guards.length);
+      check('戒备位置沿城墙四面均匀分布', sides.size >= 4);
+      const S = LastStandMap.SIZE;
+      const behindWall = p => {
+        const w = watch.walls.get(plan.get(p).tile);
+        return distance(p, w) > 0.9 * S && distance(p, w) < 2.4 * S && distance(p, watch.camp) < distance(w, watch.camp);
+      };
+      check('牧师也分到各面城墙后方照应', healers.every(p => p.activity === '墙后照应' && behindWall(p)) &&
+        distance(healers[0], healers[1]) > 4 * S);
+      const ward = guards.reduce((a, b) => distance(a, healers[0]) <= distance(b, healers[0]) ? a : b);
+      ward.hp = 1;
+      healers[0].cooldown = 0;
+      watch.tendWounded(healers[0], 0.05);
+      check('墙后的牧师能治疗附近守墙的伤员', ward.hp > 1);
+      ward.hp = LongNightRules.residentMaxHp(ward);
+      const warrior = guards[1], wall = watch.walls.get(plan.get(warrior).tile);
+      check('戒备时战士站在城墙内侧', distance(warrior, watch.camp) < distance(wall, watch.camp));
+
+      // the king's staff ignores the walls; arrows from the yard still need the line clear
+      const outside = { x: wall.x + (wall.x - watch.camp.x) / distance(wall, watch.camp) * 36, y: wall.y + (wall.y - watch.camp.y) / distance(wall, watch.camp) * 36 };
+      watch.exploration.reveal(outside);
+      const foe = threats.makeEnemy(watch, outside, 'scout');
+      foe.hp = 40;
+      Object.assign(watch.player, { x: watch.camp.x, y: watch.camp.y });
+      check('国王自动瞄准能锁定墙外的怪物', watch.clearShot(watch.player, foe, undefined, 'walls') && !watch.clearShot(watch.player, foe) &&
+        watch.combatAim(true) === foe);
+      watch.shots.length = 0;
+      watch.shoot(watch.player, Math.atan2(foe.y - watch.player.y, foe.x - watch.player.x), 630, '');
+      for (let i = 0; i < 12 && foe.hp === 40; i++) watch.updateShots(0.03);
+      check('国王的法杖攻击穿过城墙命中墙外怪物', foe.hp < 40 && watch.walls.get(plan.get(warrior).tile)?.hp === wall.hp);
+      watch.enemies.length = 0;
+    }
+    {
       let savedOrders;
       const defense = new LastStandRealm.Realm(document.createElement('canvas'), {
         getItem: () => savedOrders, setItem: (_, value) => { savedOrders = value; }
