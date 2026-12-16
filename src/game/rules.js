@@ -18,7 +18,7 @@
     shield: { role: 'warrior', name: '盾卫', hp: 64, cost: 22, range: 32, detail: '减免伤害，为附近的后排分担伤害' },
     assassin: { role: 'warrior', name: '刺客', hp: 32, cost: 22, range: 37, detail: '快速接近后排，攻击附带流血' },
     darkMage: { role: 'priest', name: '黑魔导师', hp: 20, cost: 8, range: 170, detail: '暗焰重创主目标并溅射附近怪物，优先攻击首领和咒祭者' },
-    ward: { role: 'priest', name: '护佑牧师', hp: 20, cost: 8, detail: '治疗并为两人施加护盾和短时攻击增益' }
+    ward: { role: 'priest', name: '护佑牧师', hp: 20, cost: 8, detail: '治疗、护盾和攻击增益，空闲时发射圣光弹' }
   };
   // how hard and how often fighters strike (2026-12-13: promoted and branch fighters hit far harder;
   // was 1 / 2 for archers, 3 for promoted warriors, 1 per hunter arrow, 4 / 2 scatter, 4 assassin, 6 + 2 dark mage)
@@ -29,7 +29,9 @@
     scatter: { near: 6, far: 3, cooldown: 1.3 },
     shield: { damage: 4, cooldown: 0.7, guard: 0.6 },
     assassin: { damage: 7, cooldown: 0.5, bleed: 3 },
-    darkMage: { damage: 10, splash: 4, cooldown: 2 }
+    darkMage: { damage: 10, splash: 4, cooldown: 2 },
+    // the ward priest's holy bolt (2026-12-16): only when nobody needs healing, so healing always comes first
+    ward: { damage: 4, cooldown: 1.6, range: 150 }
   };
   // guards an ordinary expedition meets at a lair: 1.5–2 times the monster pressure (2026-12-13,
   // was 5 times for a main lair and 3 times for a small one)

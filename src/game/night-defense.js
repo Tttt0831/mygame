@@ -105,9 +105,35 @@
     const offset = (person.id % 3 - 1) * 8;
     const p = { x: pressed.inside.x - pressed.dx * 30 - pressed.dy * offset, y: pressed.inside.y - pressed.dy * 30 + pressed.dx * offset };
     const station = game.nav.open(p.x, p.y, 9, true) ? p : pressed.inside;
+    person.watchLine = pressed;
     person.activity = pressed === line ? '墙后照应' : '墙后支援';
+    // a dark mage casts its dark flame over the wall it stands behind (2026-12-16), bosses and curse-priests first
+    if (person.specialty === 'darkMage' && distance(person, station) <= 23) {
+      const range = attackRange(person);
+      const reach = (e, d) => e.hp > 0 && !e.retreated && d <= range && castOver(game, person, e) !== null;
+      const enemy = closest(person, game.enemies, (e, d) => (e.boss || e.kind === 'priest') && reach(e, d)) ||
+        closest(person, game.enemies, reach);
+      if (enemy) {
+        person.activity = '隔墙施法';
+        if (person.cooldown <= 0) game.strike(person, enemy);
+        return true;
+      }
+    }
     if (distance(person, station) > 8) game.travel(person, station, 125, dt);
     return true;
+  }
+
+  // casters behind their stretch of wall (dark mage, ward priest) may cast over it, as archers shoot over theirs:
+  // -1 for a clear line, the wall tile cast over, or null when the target is out of sight
+  function castOver(game, person, target) {
+    if (game.clearShot(person, target)) return -1;
+    const line = person.watchLine;
+    if (!game.night || !line || sideOf(line, target) <= 0) return null;
+    const lateral = line.dx ? COLS : 1;
+    for (const tile of [line.tile, line.tile - lateral, line.tile + lateral]) {
+      if (game.walls.has(tile) && distance(person, center(tile)) <= 84 && game.clearShot(person, target, true, tile)) return tile;
+    }
+    return null;
   }
 
   function holdLine(game, person, line, dt) {
@@ -198,5 +224,5 @@
     return best;
   }
 
-  root.LongNightDefense = { holdWall, guardWall, watchPlan, recordWallHit, updateAlerts, approachBreach };
+  root.LongNightDefense = { holdWall, guardWall, watchPlan, castOver, recordWallHit, updateAlerts, approachBreach };
 })(globalThis);

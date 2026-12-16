@@ -38,6 +38,10 @@
       hurtUntil: state === 'hurt' ? time + 0.2 : 0 }, time);
   };
   const building = (name, ...args) => (c, time) => art[name](c, p, ...args, time);
+  const farm = rank => c => {
+    art.farmGarden(c, { x: 80, y: 68 });
+    art.farmhouse(c, { x: 98, y: 62 }, rank);
+  };
   const dragonPose = (mode, approach = 0) => (c, time, angle) => {
     c.save();
     const scale = 0.58;
@@ -100,8 +104,8 @@
         ['兵营升阶 · 高级兵营', 'barracks'], ['修道院', 'priest'], ['商人银行', 'merchant']].map(([label, name]) => [label, building('lodge', name)]),
       ...['木墙', '石头矮墙', '石头高墙'].map((label, index) => [label, building('wall', { rank: index + 1 })]),
       ['营门白昼', building('wall', { rank: 1, gate: true })], ['营门关门', building('wall', { rank: 2, gate: true, closed: true })],
-      ['营门门柱', building('wall', { rank: 2, gatePost: true })], ['小农舍', building('farmhouse', 1)],
-      ['石砌农舍', building('farmhouse', 2)], ['三级农舍', building('farmhouse', 3)],
+      ['营门门柱', building('wall', { rank: 2, gatePost: true })], ['小农舍', farm(1)],
+      ['石砌农舍', farm(2)], ['三级农舍', farm(3)],
       ...[1, 2, 3].map(rank => [`${rank} 级弓塔`, building('tower', rank)]),
       ['攻城车', (c, time, angle, state, playing) => {
         const elapsed = playing ? time % 1.4 : 0.16;

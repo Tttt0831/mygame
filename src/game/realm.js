@@ -934,13 +934,15 @@
       } else if (this.raid?.final && expedition.active(this, this.raid.target) && this.raid.team.includes(priest)) {
         priest.blessings = Math.min(capacity, priest.blessings + dt / 9);
       }
-      if (priest.cooldown > 0 || priest.blessings < 1) return;
+      if (priest.cooldown > 0) return;
+      // out of heals, a ward priest still fights
+      if (priest.blessings < 1) return ward && this.holyBolt(priest);
       const patient = closest(priest, this.residents, (p, d) =>
         p.hp > 0 && d <= (advanced ? 170 : 150) && p.hp <= residentMaxHp(p) * 0.65 && this.clearShot(priest, p)) ||
         (ward && closest(priest, this.residents, (p, d) => p.hp > 0 && d <= 170 &&
           (p.arrived && (p.role === 'warrior' || p.role === 'archer') || recruitment.passenger(this, p)) && !(p.wardTime > 0 && p.ward > 0) &&
           this.enemies.some(e => e.hp > 0 && !e.retreated && distance(p, e) <= 85 && this.clearShot(p, e)) && this.clearShot(priest, p)));
-      if (!patient) return;
+      if (!patient) return ward && this.holyBolt(priest);
       const bless = (person, heal) => {
         person.hp = Math.min(residentMaxHp(person), person.hp + heal);
         if (ward) {
@@ -963,6 +965,20 @@
       priest.cooldown = 3.2;
       this.animate(priest, 'cast', 0.35);
       this.effects.push({ from: priest, to: patient, life: 0.28, color: ward ? '#dbe6a0' : '#bdedb5' });
+    }
+
+    // with nobody to heal, a ward priest looses a holy bolt at the nearest monster in sight (2026-12-16);
+    // behind its stretch of wall at night it casts over the wall like a dark mage
+    holyBolt(priest) {
+      const rule = COMBAT.ward;
+      const enemy = closest(priest, this.enemies, (e, d) => e.hp > 0 && !e.retreated && d <= rule.range &&
+        this.exploration.has(e) && nightDefense.castOver(this, priest, e) !== null);
+      if (!enemy) return;
+      this.hitEnemy(enemy, rule.damage, priest);
+      priest.cooldown = rule.cooldown;
+      priest.angle = angleTo(priest, enemy);
+      this.animate(priest, 'cast', 0.35);
+      this.strikeFx(priest, enemy, 'holy', '#f4e2a0', 0.3);
     }
 
     attackStaff(assist) {

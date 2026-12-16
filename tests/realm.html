@@ -1412,6 +1412,65 @@
       watch.enemies.length = 0;
     }
     {
+      // casters behind the wall: the dark mage casts over its stretch, the ward priest looses holy bolts
+      const cast = new LastStandRealm.Realm(document.createElement('canvas'));
+      cast.restart();
+      cast.camp.level = 4;
+      cast.map.ruins.clear();
+      cast.map.brush.clear();
+      cast.residents.length = 0;
+      const cc = cast.camp.cell;
+      for (let y = -5; y <= 5; y++) for (let x = -5; x <= 5; x++) if (Math.abs(x) === 5 || Math.abs(y) === 5) cast.createWall(cc + y * COLS + x);
+      cast.nav.invalidate();
+      cast.changePhase('night');
+      cast.updateDefense();
+      cast.enemies.length = 0;
+      const caster = specialty => {
+        const p = cast.makeResident(cast.camp, 'priest', undefined, true);
+        Object.assign(p, { x: cast.camp.x, y: cast.camp.y, tier: 1, specialty });
+        p.hp = LongNightRules.residentMaxHp(p);
+        return p;
+      };
+      const mage = caster('darkMage'), ward = caster('ward');
+      cast.residents.push(mage, ward);
+      for (let i = 0; i < 140; i++) cast.updateResidents(0.05);
+      const beyond = p => {
+        const w = p.watchLine.wall, d = distance(w, cast.camp);
+        const point = { x: w.x + (w.x - cast.camp.x) / d * 34, y: w.y + (w.y - cast.camp.y) / d * 34 };
+        cast.exploration.reveal(point);
+        const foe = threats.makeEnemy(cast, point, 'breaker');
+        foe.hp = 60;
+        return foe;
+      };
+      const flameTarget = beyond(mage);
+      mage.cooldown = 0;
+      const blocked = !cast.clearShot(mage, flameTarget);
+      cast.updateResidents(0.05);
+      check('黑魔导师站在墙后，能越过自己那段墙施放暗焰', blocked && mage.activity === '隔墙施法' &&
+        flameTarget.hp === 60 - LongNightRules.COMBAT.darkMage.damage);
+      cast.enemies.length = 0;
+      for (let i = 0; i < 80; i++) cast.updateResidents(0.05);
+      const backHome = ward.activity === '墙后照应';
+      const boltTarget = beyond(ward);
+      ward.cooldown = 0;
+      cast.tendWounded(ward, 0.05);
+      check('无人需要治疗时护佑牧师隔墙发射圣光弹', backHome && !cast.clearShot(ward, boltTarget) &&
+        boltTarget.hp === 60 - LongNightRules.COMBAT.ward.damage && ward.cooldown === LongNightRules.COMBAT.ward.cooldown &&
+        cast.effects.some(effect => effect.kind === 'holy'));
+      const hurt = cast.makeResident(ward, 'archer', undefined, true);
+      Object.assign(hurt, { x: ward.x + 20, y: ward.y, hp: 1 });
+      cast.residents.push(hurt);
+      ward.cooldown = 0;
+      cast.tendWounded(ward, 0.05);
+      check('护佑牧师有伤员时先治疗，不发射圣光弹', hurt.hp > 1 && boltTarget.hp === 60 - LongNightRules.COMBAT.ward.damage);
+      ward.blessings = 0;
+      ward.cooldown = 0;
+      hurt.hp = LongNightRules.residentMaxHp(hurt);
+      cast.tendWounded(ward, 0.05);
+      check('护佑牧师治疗次数用完仍能攻击', boltTarget.hp === 60 - 2 * LongNightRules.COMBAT.ward.damage);
+      cast.enemies.length = 0;
+    }
+    {
       let savedOrders;
       const defense = new LastStandRealm.Realm(document.createElement('canvas'), {
         getItem: () => savedOrders, setItem: (_, value) => { savedOrders = value; }

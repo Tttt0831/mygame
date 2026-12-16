@@ -481,6 +481,22 @@
         c.restore();
       }
     },
+    // the ward priest's holy bolt (2026-12-16): a pale-gold mote, then a small cross of light on the monster
+    holy(game, e, t) {
+      const c = game.ctx, from = game.screen(e.from, 22), to = game.screen(e.to, 13);
+      if (t < 0.5) {
+        const k = t / 0.5, head = lerp(from, to, k), tail = lerp(from, to, Math.max(0, k - 0.22));
+        line(c, tail, head, '#e8c96a', 2);
+        px(c, head.x, head.y, 6, '#f4e2a0'); px(c, head.x, head.y, 2, '#ffffff');
+      } else {
+        const k = (t - 0.5) / 0.5, r = 3 + k * 9;
+        c.save(); c.globalAlpha *= 1 - k;
+        art.rect(c, Math.round(to.x - 1), Math.round(to.y - r), 2, Math.round(r * 2), '#fff6d0');
+        art.rect(c, Math.round(to.x - r), Math.round(to.y - 1), Math.round(r * 2), 2, '#fff6d0');
+        art.ellipse(c, to.x, to.y, r, r * 0.6, '#f4e2a030', e.color);
+        c.restore();
+      }
+    },
     // dark flame leaping on to nearby monsters: a jagged violet arc
     chain(game, e, t) {
       const c = game.ctx, from = game.screen(e.from, 13), to = game.screen(e.to, 12);
@@ -980,7 +996,7 @@
       if (wall.gate) add(wall, 26, 72 + flicker, .98, '255,153,60');
     }
     for (const tower of game.towers.values()) add(tower, 40, 74, 0.85, '255,170,90');
-    for (const farm of game.farms.values()) add(game.farmCenter(farm.cell), 12, 44, 0.6);
+    for (const farm of game.farms.values()) add(center(farm.cell + 1), 3, 44, 0.6);
     for (const site of game.map.refugees) add(site, 8, 50, 0.7, '255,150,70');
     for (const relic of game.map.materials) if (!relic.taken) add(relic, 12, 46, 0.8, '170,140,255');
     add(game.player, 16, game.hasMount ? 92 : 80, 0.95);
@@ -1145,6 +1161,24 @@
     c.restore();
   }
 
+  // The save and work anchor stays in the upper left. The house sits in the upper right.
+  function farmDoor(cellIndex) {
+    const door = center(cellIndex + 1);
+    door.y += 12;
+    return door;
+  }
+
+  function drawFarmGarden(game, plot, alpha) {
+    const c = game.ctx, p = game.screen(plot);
+    const right = game.screen({ x: plot.x + SIZE, y: plot.y });
+    c.save();
+    c.globalAlpha = alpha;
+    c.translate(Math.round(p.x), Math.round(p.y));
+    c.scale((right.x - p.x) / SIZE, 0.92);
+    art.farmGarden(c, { x: 0, y: 0 });
+    c.restore();
+  }
+
   function world(game, aiming, preview, interaction) {
     const c = game.ctx, entries = [];
     captionQueue = [];
@@ -1159,6 +1193,21 @@
       entries.push({ y: point.y, render: () => draw(p) });
     }
     terrain(game, add, preview?.defense?.area);
+    for (const farm of game.farms.values()) {
+      const plot = game.farmCenter(farm.cell);
+      if (!game.exploration.has(plot)) continue;
+      const at = game.screen(plot);
+      if (at.x < -48 || at.x > 1008 || at.y < 20 || at.y > 670) continue;
+      const building = farm.buildLeft > 0, alpha = building ? 0.52 : 1;
+      drawFarmGarden(game, plot, alpha);
+      add(farmDoor(farm.cell), p => {
+        c.globalAlpha = alpha;
+        art.farmhouse(c, p, farm.rank);
+        c.globalAlpha = 1;
+        if (building) caption(game, at, '搭建农舍 · ' + Math.ceil(farm.buildLeft) + ' 秒' + (game.touchMode ? '' : ' · 靠近按 F 取消'), GOLD, 62);
+        else if (interaction?.kind === 'farm' && interaction.site === farm) caption(game, at, interaction.label, GOLD, 62);
+      }, 29, 49);
+    }
     const visibleSpells = [];
     for (const zone of game.spells) {
       if (!game.exploration.has(zone)) continue;
@@ -1207,17 +1256,7 @@
       art.satellite(c, p, stage);
       caption(game, p, `孢囊小巢 ${stage} 阶 · ${Math.ceil(nest.hp)}`, '#cad3a5', 39 + (stage - 1) * 8);
     }, 27);
-    for (const farm of game.farms.values()) {
-      add(game.farmCenter(farm.cell), p => {
-        const building = farm.buildLeft > 0;
-        c.globalAlpha = building ? 0.52 : 1;
-        art.farmhouse(c, p, farm.rank);
-        c.globalAlpha = 1;
-        if (building) caption(game, p, '搭建农舍 · ' + Math.ceil(farm.buildLeft) + ' 秒' + (game.touchMode ? '' : ' · 靠近按 F 取消'), GOLD, 58);
-        else if (interaction?.kind === 'farm' && interaction.site === farm) caption(game, p, interaction.label, GOLD, 58);
-      }, 32);
-    }
-    for (const job of game.plans.values()) add(job, p => {
+    for (const job of game.plans.values()) add(job.kind === 'farm' ? farmDoor(job.cell) : job, p => {
       c.globalAlpha = 0.43;
       if (job.kind === 'clear') art.icon(c, 'clear', p.x - 8, p.y - 26, 1.6);
       else if (WORKSHOPS[job.kind]) art.lodge(c, p, job.kind);
@@ -1227,8 +1266,7 @@
         for (const tile of job.tiles || [job.cell]) art.wall(c, game.screen(center(tile)),
           { rank: 1, gate: tile === job.cell, gatePost: tile !== job.cell, closed: game.nav.gatesClosed });
       } else if (job.kind === 'farm') {
-        const house = game.screen(game.farmCenter(job.cell));
-        art.farmhouse(c, house, job.targetRank || 2);
+        art.farmhouse(c, p, job.targetRank || 2);
       } else if (job.kind === 'tower') {
         art.tower(c, p, job.targetRank || 1);
       } else if (job.kind === 'repair') art.icon(c, 'build', p.x - 8, p.y - 35, 1.4);
@@ -1509,8 +1547,14 @@
     const edge = preview ? (preview.problem ? '#ef9f87' : '#b8e7a0') : '#e5c5b5';
     const fill = preview?.problem ? '#b94f4d55' : '#83c87155';
     if (game.buildMode === 'field' && preview?.tiles?.length) {
-      // a farm plot is marked as one dashed 2 x 2 frame
-      const at = game.local(center(preview.tiles[0]));
+      const origin = preview.tiles[0], at = game.local(center(origin));
+      if (!preview.problem) {
+        drawFarmGarden(game, game.farmCenter(origin), 0.65);
+        c.save();
+        c.globalAlpha = 0.65;
+        art.farmhouse(c, game.screen(farmDoor(origin)));
+        c.restore();
+      }
       dashed(c, at.x - SIZE / 2, at.y - SIZE / 2, SIZE * 2, SIZE * 2, edge, fill);
     } else if (preview?.i >= 0 && preview.i < game.nav.length) {
       for (const tile of preview.tiles || [preview.i]) {

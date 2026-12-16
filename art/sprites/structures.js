@@ -385,39 +385,123 @@
     }
   }
 
-  function farmhouse(c, p, rank = 1) {
-    const x = p.x, y = p.y;
-    const stone = rank > 1;
-    const roof = rank === 3 ? ['#73978a', '#425d5b'] : stone ? ['#a0674f', '#6d4540'] : ['#d3ae6e', '#af884e'];
-    rect(c, x - 24, y - 27, 48, 29, stone ? '#69665c' : '#735641');
-    rect(c, x - 21, y - 24, 42, 24, stone ? '#9c9a84' : '#b58c5b');
-    for (let offset = -18; offset < 19; offset += 9) {
-      rect(c, x + offset, y - 24, 2, 23, stone ? '#787d71' : '#92704b');
+  // The back-left bed is the farmer's work tile. Keep soil and crops below moving actors.
+  function farmGarden(c) {
+    const block = (x, y, w, h, color) => rect(c, x, y, w, h, color);
+    const timber = '#95613e', sun = '#dbad70', dark = '#593e32';
+    function post(x, y) {
+      block(x - 1, y - 7, 3, 8, dark);
+      block(x - 1, y - 6, 2, 6, timber);
+      block(x - 1, y - 7, 3, 2, sun);
     }
+    function fence(x, y, length) {
+      block(x, y - 5, length, 3, dark);
+      block(x, y - 5, length, 1, '#d9a76a');
+      block(x, y - 4, length, 1, timber);
+      for (const dx of [0, Math.floor(length / 2), length]) post(x + dx, y);
+    }
+    // Two short rails leave a gap at the end of the path from the door.
+    fence(-32, -21, 29);
+    for (const x of [-32, 32]) {
+      block(x - 1, x < 0 ? -21 : 3, 2, x < 0 ? 44 : 20, dark);
+      block(x - 1, x < 0 ? -21 : 3, 1, x < 0 ? 44 : 20, '#b38352');
+      if (x < 0) post(x, -9);
+      post(x, 3);
+      post(x, 15);
+    }
+    block(5, -6, 10, 7, '#9b764969');
+    block(0, -3, 9, 8, '#9b764969');
+    block(-4, 1, 9, 26, '#936d4166');
+    for (const [x, y] of [[11, -3], [6, 0], [1, 4], [-1, 11], [0, 19], [1, 24]]) {
+      block(x - 2, y, 5, 2, '#ac8953');
+      block(x - 2, y, 4, 1, '#d5b97d');
+    }
+    // Each plot has a raised rim, shaded furrows and two staggered crop rows.
+    function bed(x, y, crop) {
+      block(x - 1, y, 25, 18, '#4b352a');
+      block(x, y - 1, 23, 17, '#96613c');
+      for (let row = 0; row < 2; row++) {
+        const base = y + 6 + row * 8;
+        block(x, base - 3, 23, 4, '#67402d');
+        block(x, base + 1, 23, 1, '#b77d49');
+        for (let i = 0; i < 4; i++) {
+          const u = x + 2 + i * 6 + row, v = base - ((i + row) % 2);
+          if (crop === 'wheat') {
+            block(u - 1, v - 5, 3, 6, '#ae732b');
+            block(u, v - 9, 2, 8, '#e3a83a');
+            block(u - 1, v - 8, 2, 3, '#ffe298');
+            block(u - 2, v - 4, 2, 2, '#ecd061');
+            block(u + 2, v - 6, 1, 4, '#c49532');
+          } else {
+            const root = crop === 'carrot';
+            block(u - 2, v - 3, 5, 4, '#354728');
+            block(u - 2, v - 5, 2, 4, '#7eab4c');
+            block(u + 1, v - 4, 2, 3, '#669343');
+            block(u - 1, v - 6, 2, 3, '#b5cc60');
+            block(u - 1, v - 2, 3, 2, root ? '#e78739' : '#9cbe58');
+            if (!root) block(u - 1, v - 4, 2, 2, '#d1df81');
+          }
+        }
+      }
+    }
+    bed(-28, -20, 'carrot');
+    bed(-28, 6, 'wheat');
+    bed(6, 6, 'cabbage');
+    fence(-32, 27, 27);
+    fence(5, 27, 27);
+  }
+
+  function farmhouse(c, rank) {
+    const block = (x, y, w, h, color) => rect(c, x, y, w, h, color);
+    const stone = rank >= 2, manor = rank === 3;
+    const [light, tile, shade] = manor ? ['#99b7a1', '#547c75', '#345257']
+      : stone ? ['#e08f59', '#b35e40', '#753d34'] : ['#f5cf7e', '#cc9149', '#976133'];
+    const beam = '#62402e', ink = '#392a28';
+    // Narrow timber frame, a recessed door and a warm divided window.
+    block(-13, -23, 26, 24, ink);
+    block(-12, -21, 24, 19, stone ? '#c6b69a' : '#d3a369');
+    for (let y = -18; y < -2; y += 5) {
+      block(-12, y, 24, 1, stone ? '#a3937f' : '#b78452');
+      if (stone) block(y % 2 ? 0 : 3, y - 4, 1, 4, '#a99982');
+    }
+    for (const x of [-13, 10]) block(x, -22, 3, 22, beam);
+    block(-14, -3, 28, 4, stone ? '#77716a' : beam);
+    block(-10, -15, 10, 16, ink);
+    block(-8, -13, 6, 13, '#8e5836');
+    block(-8, -13, 2, 13, '#b87945');
+    block(-4, -7, 2, 2, '#ffd478');
+    block(-11, 0, 12, 2, '#b19976');
+    block(2, -16, 8, 10, beam);
+    block(3, -15, 6, 7, '#ffce70');
+    block(3, -15, 6, 3, '#fff1ad');
+    block(5, -15, 1, 7, '#a66234');
+    block(1, -7, 10, 2, '#75432d');
+    if (manor) {
+      block(2, -9, 8, 3, '#547338');
+      for (const x of [2, 5, 8]) block(x, -10 + x % 2, 2, 2, '#ec8c77');
+    }
+    // The steep roof grows upwards at each tier, keeping the same foundation.
+    const top = -40 - (rank - 1) * 3;
+    block(7, top + 1, 5, 16, stone ? '#91857c' : '#885c44');
+    block(6, top, 7, 3, stone ? '#c0b29c' : '#b78457');
+    block(-15, -23, 30, 4, ink);
     for (let row = 0; row < 7; row++) {
-      const w = 12 + row * 8;
-      rect(c, x - w / 2, y - 47 + row * 3, w, 4, roof[row % 2]);
+      const w = 5 + 2 * row;
+      const y0 = Math.round(top + row * (-21 - top) / 7);
+      const y1 = Math.round(top + (row + 1) * (-21 - top) / 7);
+      block(-w, y0, 2 * w, y1 - y0, tile);
+      block(-w, y0, 3, y1 - y0, light);
+      block(w - 5, y0, 5, y1 - y0, shade);
+      block(-w, y1 - 1, 2 * w, 1, shade);
+      for (let i = -w + 4 + row % 2 * 3; i < w - 4; i += 7) block(i, y0, 2, 1, light);
     }
-    rect(c, x - 6, y - 18, 12, 20, '#514233');
-    rect(c, x - 4, y - 15, 8, 16, '#79573e');
-    rect(c, x + 1, y - 8, 2, 3, '#e8c479');
-    for (const offset of [-17, 11]) {
-      rect(c, x + offset, y - 19, 7, 8, '#514233');
-      rect(c, x + offset + 2, y - 17, 3, 4, '#f9d689');
-    }
-    rect(c, x + 13, y - 49, 7, 15, '#827369');
-    rect(c, x + 12, y - 50, 9, 3, '#ad9884');
-    rect(c, x - 29, y - 9, 10, 11, '#a18452');
-    rect(c, x - 27, y - 12, 6, 4, '#dfbc80');
+    block(-5, top - 1, 10, 2, light);
     if (stone) {
-      rect(c, x + 21, y - 12, 10, 13, '#635041');
-      rect(c, x + 23, y - 8, 6, 5, '#b29763');
-    }
-    if (rank === 3) {
-      rect(c, x - 24, y - 24, 5, 23, '#b8ad95');
-      rect(c, x + 19, y - 24, 5, 23, '#797c75');
-      rect(c, x - 7, y - 27, 14, 5, '#c3a46d');
-      rect(c, x - 3, y - 26, 6, 2, '#e3ce92');
+      block(-6, -26, 12, 7, beam);
+      block(-3, -28, 6, 8, '#deb47a');
+      block(-2, -26, 4, 5, ink);
+      block(-1, -25, 2, 3, '#ffd780');
+      for (let i = 0; i < 3; i++) block(-2 - i * 2, -31 + i * 2, 4 + i * 4, 2, shade);
     }
   }
 
@@ -598,8 +682,12 @@
     const key = 'wall|' + (object.rank || 1) + '|' + !!object.gate + '|' + !!object.closed + '|' + !!object.gatePost;
     polished(c, key, 48, 56, 24, 50, p.x, p.y, ctx => wall(ctx, ORIGIN, object), { ...FINISH, grain: 0.06 });
   }
+  function farmGardenCached(c, p) {
+    polished(c, 'farmGarden', 72, 60, 36, 30, p.x, p.y, farmGarden,
+      { ...FINISH, outline: '#36291f', light: 0.06, shade: 0.08 });
+  }
   function farmhouseCached(c, p, rank = 1) {
-    polished(c, 'farmhouse|' + rank, 72, 60, 36, 53, p.x, p.y, ctx => farmhouse(ctx, ORIGIN, rank), FINISH);
+    polished(c, 'farmhouse|' + rank, 38, 54, 19, 50, p.x, p.y, ctx => farmhouse(ctx, rank), FINISH);
   }
   function nestCached(c, p, main, destroyed, alarm) {
     polished(c, 'nest|' + !!main + '|' + !!destroyed + '|' + !!alarm, 50, 50, 25, 44, p.x, p.y,
@@ -616,6 +704,7 @@
     polished(c, 'coffin|' + planted + '|' + side, 32, 44, 16, 38, p.x, p.y, ctx => coffin(ctx, ORIGIN, planted, angle), FINISH);
   }
 
-  Object.assign(root.LastStandRealmArt, { fire, lodge: lodgeCached, camp, tent: tentCached, wall: wallCached, farmhouse: farmhouseCached,
+  Object.assign(root.LastStandRealmArt, { fire, lodge: lodgeCached, camp, tent: tentCached, wall: wallCached,
+    farmGarden: farmGardenCached, farmhouse: farmhouseCached,
     nest: nestCached, tower: towerCached, siegeCart, satellite: satelliteCached, sporeRoots, coffin: coffinCached });
 })(globalThis);
